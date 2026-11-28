@@ -1,0 +1,12 @@
+/dist/
+/.venv/
+/.pytest_cache/
+/.ruff_cache/
+/.mypy_cache/
+__pycache__/
+.coverage
+/projects/
+.env
+.env.*
+!.env.example
+*.log
