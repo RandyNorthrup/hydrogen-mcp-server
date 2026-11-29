@@ -175,7 +175,7 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
     try:
         begun = monotonic()
         enabled = asyncio.run(launch_then_quit(live))
-        assert enabled["osc_ready"] is True, enabled
+        assert enabled["osc_ready"] is True, sorted(enabled.items())
         assert enabled["interface_ready"] is True
         assert enabled["session_preferences"] is False
         assert enabled["preferences_file"] == str(live.config)
@@ -184,7 +184,7 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
         assert exited(started[0], 20), "Hydrogen ignored the OSC QUIT action."
         # These preferences have OSC off: the launch enables it in a copy.
         session = asyncio.run(launch_then_quit(silent))
-        assert session["osc_ready"] is True, session
+        assert session["osc_ready"] is True, sorted(session.items())
         assert session["interface_ready"] is True
         assert session["session_preferences"] is True
         assert Path(session["preferences_file"]).parent == (
@@ -239,8 +239,8 @@ def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
                 wait_seconds=STARTUP_SECONDS,
             )
             started.append(launched["launcher_pid"])
-            assert launched["osc_ready"] is True, launched
-            assert launched["interface_ready"] is True, launched
+            assert launched["osc_ready"] is True, sorted(launched.items())
+            assert launched["interface_ready"] is True, sorted(launched.items())
 
             groove = {"path": "groove.h2song"}
             await call(client, "hydrogen_open_song", source=groove)
