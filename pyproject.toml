@@ -4,12 +4,25 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hydrogen-mcp-server"
-version = "0.2.0"
-description = "Local FastMCP server for the Hydrogen drum machine"
+version = "0.3.0"
+description = "Local MCP server for the Hydrogen drum machine: live OSC control, song and drumkit editing, MIDI import and export, and audio rendering"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Randy Northrup" }]
+keywords = ["mcp", "model-context-protocol", "hydrogen", "drum-machine", "osc", "midi", "fastmcp"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: End Users/Desktop",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Multimedia :: Sound/Audio :: MIDI",
+  "Topic :: Multimedia :: Sound/Audio :: Sound Synthesis",
+]
 dependencies = [
   "defusedxml==0.7.1", "fastmcp==4.2.6", "pydantic==2.14.4",
   "pillow==13.0.0; sys_platform == 'win32'", "pywin32==312; sys_platform == 'win32'",
@@ -21,6 +34,8 @@ hydrogen-mcp = "hydrogen_mcp.server:main"
 [project.urls]
 Repository = "https://github.com/RandyNorthrup/hydrogen-mcp-server"
 Issues = "https://github.com/RandyNorthrup/hydrogen-mcp-server/issues"
+Changelog = "https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/CHANGELOG.md"
+Releases = "https://github.com/RandyNorthrup/hydrogen-mcp-server/releases"
 
 [dependency-groups]
 dev = [

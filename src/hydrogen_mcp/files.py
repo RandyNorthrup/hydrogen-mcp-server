@@ -2,6 +2,7 @@
 
 import os
 import re
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,12 @@ INVALID_SEGMENT = re.compile(r'[<>:"|?*\x00-\x1f]|[ .]$')
 WINDOWS_DEVICE = re.compile(
     r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", re.I
 )
+ROOT_VARIABLES: dict[Scope, str] = {
+    "projects": "HYDROGEN_PROJECT_DIR",
+    "user": "HYDROGEN_USER_DATA",
+    "factory": "HYDROGEN_SYSTEM_DATA",
+}
+MAC_BUNDLE = "/Applications/Hydrogen.app"
 
 
 class FileRef(BaseModel):
@@ -60,19 +67,45 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Self:
-        profile = Path.home() / ".hydrogen"
-        windows = os.name == "nt"
-        install = Path(
-            os.getenv(
-                "HYDROGEN_INSTALL_DIR",
-                os.getenv("PROGRAMFILES", "C:/Program Files") + "/Hydrogen",
+        home = Path.home()
+        profile = home / ".hydrogen"
+        app: Path | str = "hydrogen"
+        cli: Path | str = "h2cli"
+        factory: Path | str = "/usr/share/hydrogen/data"
+        if os.name == "nt":
+            install = Path(
+                os.getenv(
+                    "HYDROGEN_INSTALL_DIR",
+                    os.getenv("PROGRAMFILES", "C:/Program Files") + "/Hydrogen",
+                )
             )
-        )
+            app, cli, factory = (
+                install / "hydrogen.exe",
+                install / "h2cli.exe",
+                install / "data",
+            )
+        elif sys.platform == "darwin":
+            # Locations used by Hydrogen's macOS application bundle.
+            profile = home / "Library" / "Application Support" / "Hydrogen"
+            bundle = Path(os.getenv("HYDROGEN_INSTALL_DIR", MAC_BUNDLE)) / "Contents"
+            factory = bundle / "Resources" / "data"
+            if (bundle / "MacOS" / "hydrogen").is_file():
+                app = bundle / "MacOS" / "hydrogen"
+            if (bundle / "MacOS" / "h2cli").is_file():
+                cli = bundle / "MacOS" / "h2cli"
+        elif os.getenv("HYDROGEN_INSTALL_DIR"):
+            # An extracted AppImage, or a prefix such as /usr/local.
+            prefix = Path(os.environ["HYDROGEN_INSTALL_DIR"]).expanduser()
+            usr = prefix / "usr" if (prefix / "usr" / "bin").is_dir() else prefix
+            # AppRun prepares the bundled Qt libraries before it starts the application.
+            start = prefix / "AppRun"
+            app = start if start.is_file() else usr / "bin" / "hydrogen"
+            cli, factory = usr / "bin" / "h2cli", usr / "share" / "hydrogen" / "data"
         source_root = Path(__file__).resolve().parents[2]
         default_projects = (
             source_root / "projects"
             if (source_root / "pyproject.toml").is_file()
-            else Path.home() / "Hydrogen Projects"
+            else home / "Hydrogen Projects"
         )
         roots: dict[Scope, Path] = {
             "projects": Path(
@@ -82,26 +115,22 @@ class Settings:
                 os.getenv("HYDROGEN_USER_DATA", str(profile / "data"))
             ).expanduser(),
             "factory": Path(
-                os.getenv(
-                    "HYDROGEN_SYSTEM_DATA",
-                    str(install / "data") if windows else "/usr/share/hydrogen/data",
-                )
+                os.getenv("HYDROGEN_SYSTEM_DATA", str(factory))
             ).expanduser(),
         }
-        port = int(os.getenv("HYDROGEN_OSC_PORT", "9000"))
+        try:
+            port = int(os.getenv("HYDROGEN_OSC_PORT", "9000"))
+        except ValueError:
+            port = 0
         if not 1 <= port <= 65_535:
-            raise ValueError("HYDROGEN_OSC_PORT must be between 1 and 65535.")
+            raise ValueError("HYDROGEN_OSC_PORT must be a number between 1 and 65535.")
         return cls(
             roots={key: path.resolve() for key, path in roots.items()},
             config=Path(os.getenv("HYDROGEN_CONFIG", str(profile / "hydrogen.conf")))
             .expanduser()
             .resolve(),
-            app=os.getenv(
-                "HYDROGEN_APP", str(install / "hydrogen.exe") if windows else "hydrogen"
-            ),
-            cli=os.getenv(
-                "HYDROGEN_CLI", str(install / "h2cli.exe") if windows else "h2cli"
-            ),
+            app=os.getenv("HYDROGEN_APP", str(app)),
+            cli=os.getenv("HYDROGEN_CLI", str(cli)),
             port=port,
         )
 
@@ -112,7 +141,8 @@ def path_parts(name: str) -> list[str]:
     if any(
         part in {"", ".", ".."}
         or INVALID_SEGMENT.search(part)
-        or WINDOWS_DEVICE.match(part)
+        # Names such as con.wav are ordinary files everywhere except Windows.
+        or (os.name == "nt" and WINDOWS_DEVICE.match(part))
         for part in parts
     ):
         raise ValueError(
@@ -132,8 +162,20 @@ def _contained(root: Path, path: Path) -> Path:
     return path
 
 
+def library_root(settings: Settings, scope: Scope) -> Path:
+    root = settings.roots[scope]
+    if scope == "projects":
+        root.mkdir(parents=True, exist_ok=True)
+    try:
+        return root.resolve(strict=True)
+    except FileNotFoundError:
+        raise ValueError(
+            f"The {scope} folder does not exist: {root}. Set {ROOT_VARIABLES[scope]}."
+        ) from None
+
+
 def input_file(settings: Settings, ref: FileRef, extensions: tuple[str, ...]) -> Path:
-    root = settings.roots[ref.scope].resolve(strict=True)
+    root = library_root(settings, ref.scope)
     candidate = root.joinpath(*path_parts(ref.path))
     check_extension(candidate, extensions)
     resolved = _contained(root, candidate.resolve(strict=True))
@@ -150,9 +192,7 @@ def project_output(settings: Settings, name: str, extensions: tuple[str, ...]) -
 
 def new_project_path(settings: Settings, name: str) -> Path:
     parts = path_parts(name)
-    root = settings.roots["projects"]
-    root.mkdir(parents=True, exist_ok=True)
-    root = root.resolve(strict=True)
+    root = library_root(settings, "projects")
     parent = root
     for part in parts[:-1]:
         parent = _contained(root, (parent / part).resolve())
@@ -170,10 +210,7 @@ def list_files(
     extensions: tuple[str, ...],
     limit: int,
 ) -> dict[str, object]:
-    root = settings.roots[scope]
-    if scope == "projects":
-        root.mkdir(parents=True, exist_ok=True)
-    root = root.resolve(strict=True)
+    root = library_root(settings, scope)
     start = (
         _contained(root, root.joinpath(*path_parts(folder)).resolve(strict=True))
         if folder
@@ -236,10 +273,50 @@ def write_xml(destination: Path, document: Element) -> None:
     write_bytes(destination, payload)
 
 
+def publish(staged: Path, destination: Path) -> None:
+    """Give a finished file its final name. An existing destination is never replaced.
+
+    staged must sit on the same volume. Readers never see partly written content.
+    Where a POSIX file system has no hard links, the name is claimed with an empty
+    file for the instant before the finished file takes its place.
+    """
+    try:
+        destination.hardlink_to(staged)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass  # exFAT, FAT32 and some network shares have no hard links.
+    if os.name == "nt":
+        staged.rename(destination)  # Windows refuses to rename onto an existing file.
+        return
+    # A POSIX rename replaces silently. Claim the name first, then move the file onto it.
+    os.close(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    try:
+        staged.replace(destination)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+
+
+def replace_xml(root: Path, destination: Path, document: Element) -> None:
+    """Write a file this server owns under root, replacing an earlier version in one step."""
+    payload = tostring(document, encoding="UTF-8", xml_declaration=True)
+    _parse_xml(payload)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _contained(root, destination.parent.resolve(strict=True))
+    with tempfile.TemporaryDirectory(
+        prefix=".hydrogen-mcp-", dir=destination.parent
+    ) as temporary:
+        staged = Path(temporary) / destination.name
+        staged.write_bytes(payload)
+        staged.replace(destination)
+
+
 def write_bytes(destination: Path, payload: bytes) -> None:
     with tempfile.TemporaryDirectory(
         prefix=".hydrogen-mcp-", dir=destination.parent
     ) as temporary:
         staged = Path(temporary) / destination.name
         staged.write_bytes(payload)
-        destination.hardlink_to(staged)
+        publish(staged, destination)

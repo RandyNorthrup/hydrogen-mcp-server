@@ -7,12 +7,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
 
 LOOPBACK = "127.0.0.1"
 PREFIX = "/Hydrogen/"
 OSC_ALIGNMENT = 4
 FEEDBACK_SECONDS = 0.2
+READY_POLL_SECONDS = 0.25
 FEEDBACK_PACKET_LIMIT = 8000
 FEEDBACK_NAME = re.compile(
     r"(?:MASTER_VOLUME_ABSOLUTE|TOGGLE_METRONOME|MUTE_TOGGLE|(?:STRIP_VOLUME_ABSOLUTE|PAN_ABSOLUTE(?:_SYM)?|STRIP_MUTE_TOGGLE|STRIP_SOLO_TOGGLE)/[1-9][0-9]{0,3})"
@@ -290,6 +291,15 @@ class LiveOsc:
                 "last_feedback_received_at": self._received_at,
                 "observed": dict(self._values),
             }
+
+    def wait_for_feedback(self, seconds: float) -> bool:
+        """Poll until Hydrogen sends mixer feedback or the time runs out."""
+        deadline = monotonic() + seconds
+        while self.observe()["last_feedback_received_at"] is None:
+            if monotonic() >= deadline:
+                return False
+            sleep(READY_POLL_SECONDS)
+        return True
 
     def close(self) -> None:
         with self._lock:
