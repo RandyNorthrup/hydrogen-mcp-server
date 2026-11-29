@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes as wintypes
 import shutil
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
-from ctypes import wintypes
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
