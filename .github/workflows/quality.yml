@@ -41,11 +41,28 @@ jobs:
         run: uv run --locked vulture src tests --min-confidence 80
       - name: Audit installed packages for known vulnerabilities
         run: uv run --locked pip-audit --local --progress-spinner off
+      - name: Lint and audit the workflows
+        run: |
+          uvx --from actionlint-py==1.7.12.25 actionlint
+          uvx zizmor==1.33.1 .github/workflows
       - name: Build wheel
         run: uv build --no-sources
       - name: Run the built wheel in a clean environment
         shell: bash
         run: uv run --isolated --no-project --with dist/*.whl hydrogen-mcp --version
+
+  dependencies:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
 
   tests:
     name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})

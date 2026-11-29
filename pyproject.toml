@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hydrogen-mcp-server"
-version = "0.3.1"
+version = "0.3.2"
 description = "Local MCP server for the Hydrogen drum machine: live OSC control, song and drumkit editing, MIDI import and export, and audio rendering"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"

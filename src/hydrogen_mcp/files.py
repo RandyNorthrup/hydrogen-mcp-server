@@ -291,7 +291,8 @@ def publish(staged: Path, destination: Path) -> None:
         staged.rename(destination)  # Windows refuses to rename onto an existing file.
         return
     # A POSIX rename replaces silently. Claim the name first, then move the file onto it.
-    os.close(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    # The claim is private to the owner. The finished file brings its own permissions.
+    os.close(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     try:
         staged.replace(destination)
     except BaseException:
