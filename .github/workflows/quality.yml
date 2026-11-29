@@ -1,4 +1,4 @@
-name: Windows checks
+name: Checks
 
 on:
   push:
@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   verify:
+    name: Quality gates (Windows, Python 3.13)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -36,5 +37,107 @@ jobs:
         run: uv run --locked bandit -q -r src
       - name: Verify dependencies
         run: uv run --locked deptry .
+      - name: Find unused code
+        run: uv run --locked vulture src tests --min-confidence 80
+      - name: Audit installed packages for known vulnerabilities
+        run: uv run --locked pip-audit --local --progress-spinner off
       - name: Build wheel
         run: uv build --no-sources
+      - name: Run the built wheel in a clean environment
+        shell: bash
+        run: uv run --isolated --no-project --with dist/*.whl hydrogen-mcp --version
+
+  tests:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.13", "3.14"]
+        include:
+          - os: windows-latest
+            python: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.7"
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run protocol tests
+        run: uv run --locked pytest -q
+
+  native-linux:
+    name: Hydrogen 1.2.7 on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HYDROGEN_URL: https://github.com/hydrogen-music/hydrogen/releases/download/1.2.7/Hydrogen-1.2.7-x86_64.AppImage
+      HYDROGEN_SHA256: 4fa9e8e2f506f8380fc0b511a36c4ae72cbe0dc8b0ecd0fc0f7518443750b1bf
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.7"
+          python-version: "3.13"
+          enable-cache: false
+      - name: Install Hydrogen, a virtual display and a silent sound card
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends             xvfb pulseaudio libjack-jackd2-0 libasound2t64 libegl1 libopengl0             libfontconfig1 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4             libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0             libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+          curl --fail --silent --show-error --location             --output "$RUNNER_TEMP/Hydrogen.AppImage" "$HYDROGEN_URL"
+          echo "$HYDROGEN_SHA256  $RUNNER_TEMP/Hydrogen.AppImage" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/Hydrogen.AppImage"
+          cd "$RUNNER_TEMP"
+          ./Hydrogen.AppImage --appimage-extract > /dev/null
+          echo "HYDROGEN_INSTALL_DIR=$RUNNER_TEMP/squashfs-root" >> "$GITHUB_ENV"
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Check the detected installation
+        run: uv run --locked hydrogen-mcp --check
+      - name: Run the native suite
+        env:
+          HYDROGEN_NATIVE_TESTS: "1"
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=silence
+          xvfb-run --auto-servernum uv run --locked pytest -q -rs tests/test_native.py
+
+  native-macos:
+    name: Hydrogen 1.2.7 on macOS
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      HYDROGEN_URL: https://github.com/hydrogen-music/hydrogen/releases/download/1.2.7/Hydrogen-1.2.7.dmg
+      HYDROGEN_SHA256: 3c7427fadcb492da15786cb14f7b6b9728ebbc9fad7254eedffc0ffb85faf127
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.7"
+          python-version: "3.13"
+          enable-cache: false
+      - name: Install Hydrogen
+        run: |
+          curl --fail --silent --show-error --location             --output "$RUNNER_TEMP/Hydrogen.dmg" "$HYDROGEN_URL"
+          echo "$HYDROGEN_SHA256  $RUNNER_TEMP/Hydrogen.dmg" | shasum --algorithm 256 --check
+          hdiutil attach "$RUNNER_TEMP/Hydrogen.dmg" -nobrowse -readonly             -mountpoint "$RUNNER_TEMP/hydrogen-volume"
+          cp -R "$RUNNER_TEMP/hydrogen-volume/Hydrogen.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/hydrogen-volume"
+          file /Applications/Hydrogen.app/Contents/MacOS/hydrogen
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run the native suite
+        env:
+          HYDROGEN_NATIVE_TESTS: "1"
+        run: uv run --locked pytest -q -rs tests/test_native.py

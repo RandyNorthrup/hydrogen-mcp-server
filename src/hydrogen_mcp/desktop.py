@@ -1,5 +1,8 @@
 """Windows desktop access scoped to the configured Hydrogen executable."""
 
+# Windows-only types appear in annotations. Python 3.13 on Linux and macOS must not evaluate them.
+from __future__ import annotations
+
 import ctypes
 import shutil
 import sys
@@ -223,6 +226,23 @@ def list_windows(executable: str) -> list[dict[str, object]]:
         return windows
 
 
+def main_window_ready(executable: str, earlier: frozenset[int]) -> bool:
+    """Report whether a newly started Hydrogen finished loading its main window.
+
+    Hydrogen 1.2 titles its splash screen "Hydrogen" and its main window
+    "Hydrogen <version> - <song>". The splash closes when loading is complete.
+    Windows listed in earlier belong to instances that were already open.
+    """
+    titles = [
+        str(item["title"])
+        for item in list_windows(executable)
+        if item["window"] not in earlier
+    ]
+    return "Hydrogen" not in titles and any(
+        title.startswith("Hydrogen ") for title in titles
+    )
+
+
 def capture(executable: str, window: int) -> bytes:
     with _dpi_context() as user32:
         width, height = _validate_window(executable, window)
@@ -376,7 +396,10 @@ def _pointer(window: int, width: int, height: int, command: Pointer) -> None:
 
 def _click_titlebar(window: int) -> None:
     flags = win32con.SWP_NOSIZE | win32con.SWP_NOMOVE | win32con.SWP_NOACTIVATE
-    win32gui.SetWindowPos(window, win32con.HWND_TOP, 0, 0, 0, 0, flags)
+    # Windows ignores HWND_TOP from a background process. A pass through the
+    # topmost band raises the window above the application that has focus.
+    win32gui.SetWindowPos(window, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
+    win32gui.SetWindowPos(window, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
     left, top, right, _ = win32gui.GetWindowRect(window)
     _, client_top = win32gui.ClientToScreen(window, (0, 0))
     if client_top <= top:

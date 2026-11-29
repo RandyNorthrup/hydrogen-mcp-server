@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Build and publish the GitHub release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.7"
+          python-version: "3.13"
+          enable-cache: false
+      - name: Require the tag to match the package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: test "v$(uv version --short)" = "$TAG"
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run protocol tests
+        run: uv run --locked pytest -q
+      - name: Build wheel and source distribution
+        run: uv build --no-sources
+      - name: Run the built wheel in a clean environment
+        run: uv run --isolated --no-project --with dist/*.whl hydrogen-mcp --version
+      - name: Write checksums and release notes
+        run: |
+          version="$(uv version --short)"
+          (cd dist && sha256sum -- * > SHA256SUMS.txt)
+          awk -v heading="## $version " '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

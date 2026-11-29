@@ -13,7 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import BoundedSemaphore
 
-from .files import Settings, path_parts, read_xml, write_xml
+# Construction only. read_xml handles input with DefusedXMLParser.
+from xml.etree.ElementTree import Element  # nosec B405
+
+from .files import Settings, path_parts, publish, read_xml, write_xml
 from .project import isolate_instrument, preserve_assets
 
 CLI_TIMEOUT = 120
@@ -34,6 +37,7 @@ AUDIO_SIGNATURES = {
     ".mp3": (b"ID3",),
 }
 MAX_STEMS = 128
+DUPLICATE_MEMBER = "Drumkit archive contains two entries for the same path."
 
 
 @dataclass(frozen=True)
@@ -145,7 +149,7 @@ def render(
         if destination.suffix.lower() == ".aif":
             staged = staged.with_suffix(".aiff")
         size = _render_to(settings, work, song, staged, options)
-        destination.hardlink_to(staged)
+        publish(staged, destination)
     return size
 
 
@@ -198,6 +202,14 @@ def render_stems(
     return stems
 
 
+def _asset_parts(name: str) -> list[str]:
+    """Split a sample path stored in a drumkit. Hydrogen accepts a leading ./ there."""
+    cleaned = name.replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return path_parts(cleaned)
+
+
 def unpack_kit(source: Path, staging: Path) -> Path:
     """Open a Hydrogen tar archive with file count, size and path checks."""
     if source.stat().st_size > MAX_ARCHIVE_BYTES:
@@ -210,7 +222,7 @@ def unpack_kit(source: Path, staging: Path) -> Path:
             if not name and member.isdir():
                 continue
             parts = path_parts(name)
-            key = "/".join(parts).casefold()
+            key = "/".join(parts)
             if key in seen or index > MAX_ARCHIVE_MEMBERS:
                 raise ValueError(
                     "Drumkit archive contains duplicate paths or too many entries."
@@ -218,7 +230,10 @@ def unpack_kit(source: Path, staging: Path) -> Path:
             seen.add(key)
             target = staging.joinpath(*parts)
             if member.isdir():
-                target.mkdir(parents=True, exist_ok=True)
+                try:
+                    target.mkdir(parents=True, exist_ok=True)
+                except FileExistsError:
+                    raise ValueError(DUPLICATE_MEMBER) from None
                 continue
             if not member.isreg() or member.issparse():
                 raise ValueError(
@@ -230,8 +245,14 @@ def unpack_kit(source: Path, staging: Path) -> Path:
             content = archive.extractfile(member)
             if content is None:
                 raise ValueError("Could not read drumkit archive member.")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with content, target.open("xb") as output:
+            # Exclusive creation also catches names that differ only by case
+            # where this file system treats them as one file.
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                output = target.open("xb")
+            except FileExistsError:
+                raise ValueError(DUPLICATE_MEMBER) from None
+            with content, output:
                 shutil.copyfileobj(content, output)
     manifests = list(staging.rglob("drumkit.xml"))
     if len(manifests) != 1:
@@ -240,7 +261,7 @@ def unpack_kit(source: Path, staging: Path) -> Path:
     drumkit = read_xml(manifest, "drumkit_info")
     for filename in drumkit.findall(".//{*}filename"):
         if filename.text:
-            path_parts(filename.text)
+            _asset_parts(filename.text)
     return manifest
 
 
@@ -268,7 +289,7 @@ def export_kit(settings: Settings, manifest: Path, destination: Path) -> int:
     for candidate in candidates:
         if not candidate.text:
             continue
-        parts = path_parts(candidate.text)
+        parts = _asset_parts(candidate.text)
         path = root.joinpath(*parts).resolve(strict=True)
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("Drumkit asset must resolve to a file in its kit folder.")
@@ -287,8 +308,32 @@ def export_kit(settings: Settings, manifest: Path, destination: Path) -> int:
             for relative, path in files.items():
                 archive.add(path, arcname=f"{name}/{relative}", recursive=False)
         size = staged.stat().st_size
-        destination.hardlink_to(staged)
+        publish(staged, destination)
     return size
+
+
+def create_kit(
+    settings: Settings,
+    manifest: Element,
+    samples: dict[str, Path],
+    root: Path,
+    folder: str,
+) -> Path:
+    """Build a drumkit folder from a draft manifest. Hydrogen writes the final manifest."""
+    if (
+        len(samples) > MAX_ARCHIVE_MEMBERS
+        or sum(path.stat().st_size for path in samples.values()) > MAX_ARCHIVE_BYTES
+    ):
+        raise ValueError("Drumkit exceeds the archive limits.")
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".hydrogen-kit-", dir=root) as temporary:
+        draft = Path(temporary) / "draft"
+        draft.mkdir()
+        for name, source in samples.items():
+            (part,) = path_parts(name)
+            shutil.copyfile(source, draft / part)
+        write_xml(draft / "drumkit.xml", manifest)
+        return import_kit(settings, draft / "drumkit.xml", root, folder, upgrade=True)
 
 
 def import_kit(
@@ -334,7 +379,8 @@ def import_kit(
         return destination
 
 
-def launch(settings: Settings, song: Path | None, playlist: Path | None) -> int:
+def application(settings: Settings) -> str:
+    """Locate the configured Hydrogen desktop application."""
     executable = shutil.which(settings.app)
     if executable is None:
         raise FileNotFoundError(
@@ -342,10 +388,16 @@ def launch(settings: Settings, song: Path | None, playlist: Path | None) -> int:
         )
     if os.name == "nt" and Path(executable).suffix.lower() != ".exe":
         raise ValueError("HYDROGEN_APP must point to a Hydrogen executable.")
+    return executable
+
+
+def launch(
+    settings: Settings, song: Path | None, playlist: Path | None, config: Path
+) -> int:
     command = [
-        executable,
+        application(settings),
         "--config",
-        str(settings.config),
+        str(config),
         "--osc-port",
         str(settings.port),
     ]

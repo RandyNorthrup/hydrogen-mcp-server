@@ -1,6 +1,7 @@
 """Offline editing for Hydrogen's sequencer files."""
 
 from collections.abc import Callable
+from copy import deepcopy
 from os.path import relpath
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
@@ -18,6 +19,10 @@ MAX_COLUMNS = 4096
 MAX_PATTERNS = 400
 MAX_INSTRUMENTS = 1000
 MAX_SAMPLE_FRAMES = 5_760_000
+SONG_FORMAT = "1.2.7"
+KIT_NAMESPACE = "http://www.hydrogen-music.org/drumkit"
+FIRST_FREE_NOTE = 36
+KIT_LAYER_FIELDS = ("filename", "min", "max", "gain", "pitch")
 Unit = Annotated[float, Field(ge=0, le=1)]
 Pan = Annotated[float, Field(ge=-1, le=1)]
 Volume = Annotated[float, Field(ge=0, le=1.5)]
@@ -56,6 +61,11 @@ class Pattern(Model):
         max_length=5000,
         description="Replaces all notes when present. Positions are zero-based ticks. A quarter note spans 48 ticks.",
     )
+    add_notes: list[Note] | None = Field(
+        default=None,
+        max_length=5000,
+        description="Adds notes and keeps the existing ones.",
+    )
 
 
 class Instrument(Model):
@@ -84,6 +94,18 @@ class Instrument(Model):
     FX4Level: Unit | None = None
     midiOutChannel: int | None = Field(default=None, ge=-1, le=15)
     midiOutNote: int | None = Field(default=None, ge=-1, le=127)
+    isStopNote: bool | None = Field(
+        default=None,
+        description="A new note cuts the ringing notes of this instrument.",
+    )
+    isHihat: int | None = Field(
+        default=None,
+        ge=-1,
+        le=MAX_INSTRUMENTS,
+        description="Hi-hat pressure group, or -1 for none.",
+    )
+    lower_cc: int | None = Field(default=None, ge=0, le=127)
+    higher_cc: int | None = Field(default=None, ge=0, le=127)
 
 
 class TempoMarker(Model):
@@ -143,7 +165,12 @@ class SampleInstrument(Model):
     layers: list[SampleLayer] = Field(min_length=1, max_length=16)
     volume: Volume = 1
     pan: Pan = 0
-    midi_note: int = Field(default=36, ge=0, le=127)
+    midi_note: int | None = Field(
+        default=None,
+        ge=0,
+        le=127,
+        description="MIDI output note. Defaults to the first note from 36 that no instrument uses.",
+    )
     midi_channel: int = Field(default=-1, ge=-1, le=15)
 
 
@@ -165,6 +192,7 @@ class SongEdits(Model):
     license: str | None = Field(default=None, max_length=300)
     bpm: Bpm | None = None
     volume: Volume | None = None
+    metronomeVolume: Volume | None = None
     mode: Literal["song", "pattern"] | None = None
     loopEnabled: bool | None = None
     isMuted: bool | None = None
@@ -172,6 +200,10 @@ class SongEdits(Model):
     swing_factor: Unit | None = None
     humanize_time: Unit | None = None
     humanize_velocity: Unit | None = None
+    drumkit: FileRef | None = Field(
+        default=None,
+        description="A drumkit.xml manifest whose instruments replace those of the song. Notes for instrument IDs missing from the kit are removed.",
+    )
     instruments: list[Instrument] = Field(default_factory=list, max_length=1000)
     sample_instruments: list[SampleInstrument] = Field(
         default_factory=list, max_length=MAX_INSTRUMENTS
@@ -189,6 +221,11 @@ class SongEdits(Model):
     reset_patterns: bool = Field(
         default=False,
         description="Clear existing patterns, arrangement, and virtual links before applying edits.",
+    )
+    remove_patterns: list[Label] = Field(
+        default_factory=list,
+        max_length=MAX_PATTERNS,
+        description="Existing patterns to delete, also from the arrangement and virtual links.",
     )
     patterns: list[Pattern] = Field(default_factory=list, max_length=MAX_PATTERNS)
     arrangement: list[Annotated[list[Label], Field(max_length=MAX_PATTERNS)]] | None = (
@@ -262,6 +299,95 @@ def _replace(parent: Element, tag: str) -> Element:
     return SubElement(parent, tag)
 
 
+def _pan(instrument: Element) -> str | None:
+    """Read pan from -1 to 1. Hydrogen 1.2 saves a left and right gain pair."""
+    pan = instrument.findtext("{*}pan")
+    if pan is not None:
+        return pan
+    try:
+        left = float(instrument.findtext("{*}pan_L", ""))
+        right = float(instrument.findtext("{*}pan_R", ""))
+    except ValueError:
+        return None
+    if left < 0 or right < 0 or left == right == 0:
+        return "0"
+    return f"{right / left - 1 if left >= right else 1 - left / right:.6g}"
+
+
+def _set_pan(instrument: Element, pan: float) -> None:
+    left, right = (1 - pan, 1) if pan >= 0 else (1, 1 + pan)
+    _fields(instrument, {"pan": pan, "pan_L": left, "pan_R": right})
+
+
+def _plain(element: Element) -> Element:
+    """Copy a subtree without XML namespaces, the form Hydrogen uses in songs."""
+    copy = deepcopy(element)
+    for node in copy.iter():
+        if isinstance(node.tag, str):
+            node.tag = node.tag.rsplit("}", maxsplit=1)[-1]
+    return copy
+
+
+def blank_song() -> Element:
+    """Build an empty song. Its instruments come from a drumkit or sample edits."""
+    root = Element("song")
+    _fields(
+        root,
+        {
+            "version": SONG_FORMAT,
+            "bpm": 120,
+            "volume": 0.5,
+            "metronomeVolume": 0.5,
+            "name": "Untitled Song",
+            "author": "",
+            "notes": "",
+            "license": "",
+            "loopEnabled": False,
+            "patternModeMode": True,
+            "mode": "song",
+            "humanize_time": 0,
+            "humanize_velocity": 0,
+            "swing_factor": 0,
+        },
+    )
+    for tag in (
+        "componentList",
+        "instrumentList",
+        "patternList",
+        "virtualPatternList",
+        "patternSequence",
+    ):
+        SubElement(root, tag)
+    return root
+
+
+def use_drumkit(root: Element, kit: Element, folder: Path) -> None:
+    """Replace the instruments and components of a song with an installed drumkit."""
+    kit_instruments = kit.findall("{*}instrumentList/{*}instrument")
+    if not kit_instruments:
+        raise ValueError("The drumkit has no instruments.")
+    name = kit.findtext("{*}name") or folder.name
+    instrument_list = _replace(root, "instrumentList")
+    for item in kit_instruments:
+        instrument = _plain(item)
+        for tag in ("drumkitPath", "drumkit", "drumkitLookup"):
+            for stale in instrument.findall(tag):
+                instrument.remove(stale)
+        # Hydrogen resolves the plain sample names of a kit against this folder.
+        _fields(instrument, {"drumkitPath": folder, "drumkit": name})
+        instrument_list.append(instrument)
+    components = _replace(root, "componentList")
+    kit_components = kit.findall("{*}componentList/{*}drumkitComponent")
+    for component in kit_components:
+        components.append(_plain(component))
+    if not kit_components:
+        _fields(
+            SubElement(components, "drumkitComponent"),
+            {"id": 0, "name": "Main", "volume": 1},
+        )
+    _fields(root, {"last_loaded_drumkit": folder, "last_loaded_drumkit_name": name})
+
+
 def pattern_details(pattern: Element, offset: int, limit: int) -> Fields:
     notes = pattern.findall("{*}noteList/{*}note")
     return {
@@ -324,7 +450,26 @@ def song_details(root: Element, pattern: str | None, offset: int, limit: int) ->
             "version",
             "mode",
             "loopEnabled",
+            "isMuted",
+            "isTimelineActivated",
+            "metronomeVolume",
+            "swing_factor",
+            "humanize_time",
+            "humanize_velocity",
         ),
+        "drumkit": root.findtext("{*}last_loaded_drumkit_name"),
+        "drumkit_path": root.findtext("{*}last_loaded_drumkit"),
+        "playback_track": {
+            "sample": root.findtext("{*}playbackTrackFilename"),
+            "enabled": root.findtext("{*}playbackTrackEnabled"),
+            "volume": root.findtext("{*}playbackTrackVolume"),
+        },
+        "velocity_automation": [
+            {"column": point.get("x"), "value": point.get("y")}
+            for path in root.findall("{*}automationPaths/{*}path")
+            if path.get("adjust", "velocity") == "velocity"
+            for point in path.findall("{*}point")
+        ],
         "instruments": [
             {
                 "index": index,
@@ -334,11 +479,11 @@ def song_details(root: Element, pattern: str | None, offset: int, limit: int) ->
                     "name",
                     "drumkit",
                     "volume",
-                    "pan",
                     "midiOutNote",
                     "isMuted",
                     "isSoloed",
                 ),
+                "pan": _pan(instrument),
             }
             for index, instrument in enumerate(
                 root.findall("{*}instrumentList/{*}instrument")
@@ -389,19 +534,24 @@ def _new_pattern(parent: Element, name: str) -> Element:
 def _edit_pattern(
     pattern: Element, edits: Pattern, instruments: set[int] | None = None
 ) -> None:
-    _fields(pattern, edits.model_dump(exclude_none=True, exclude={"notes"}))
+    _fields(
+        pattern, edits.model_dump(exclude_none=True, exclude={"notes", "add_notes"})
+    )
     size = int(pattern.findtext("{*}size", str(TICKS_PER_BAR)))
-    if edits.notes is None:
+    if edits.notes is not None:
+        notes = _replace(pattern, "noteList")
+    else:
+        existing = pattern.find("{*}noteList")
+        notes = SubElement(pattern, "noteList") if existing is None else existing
         if edits.size is not None and any(
             int(note.findtext("{*}position", "0")) >= size
-            for note in pattern.findall("{*}noteList/{*}note")
+            for note in notes.findall("{*}note")
         ):
             raise ValueError(
                 f"Pattern {edits.name} has existing notes outside the requested size."
             )
-        return
-    notes = _replace(pattern, "noteList")
-    for note in sorted(edits.notes, key=lambda item: item.position):
+    additions = [*(edits.notes or ()), *(edits.add_notes or ())]
+    for note in sorted(additions, key=lambda item: item.position):
         if note.position >= size:
             raise ValueError(
                 f"Note position {note.position} is outside pattern {edits.name} ({size} ticks)."
@@ -422,6 +572,11 @@ def _edit_pattern(
                 "note_off": note.note_off,
                 "probability": note.probability,
             },
+        )
+    if edits.add_notes:
+        # Hydrogen keeps the notes of a pattern in position order.
+        notes[:] = sorted(
+            notes, key=lambda item: int(item.findtext("{*}position", "0"))
         )
 
 
@@ -510,6 +665,16 @@ def _add_sample_instrument(
             SubElement(components, "drumkitComponent"),
             {"id": 0, "name": "Main", "volume": 1},
         )
+    note = change.midi_note
+    if note is None:
+        used = {
+            item.findtext("{*}midiOutNote")
+            for item in instrument_list.findall("{*}instrument")
+        }
+        note = next(
+            (free for free in range(FIRST_FREE_NOTE, 128) if str(free) not in used),
+            FIRST_FREE_NOTE,
+        )
     instrument = SubElement(instrument_list, "instrument")
     _fields(
         instrument,
@@ -517,11 +682,10 @@ def _add_sample_instrument(
             "id": change.id,
             "name": change.name,
             "volume": change.volume,
-            "pan": change.pan,
             "gain": 1,
             "applyVelocity": True,
             "sampleSelectionAlgo": "VELOCITY",
-            "midiOutNote": change.midi_note,
+            "midiOutNote": note,
             "midiOutChannel": change.midi_channel,
             "Attack": 0,
             "Decay": 0,
@@ -529,6 +693,7 @@ def _add_sample_instrument(
             "Release": 1000,
         },
     )
+    _set_pan(instrument, change.pan)
     component = SubElement(instrument, "instrumentComponent")
     _fields(component, {"component_id": 0, "gain": 1})
     for sample in change.layers:
@@ -552,10 +717,33 @@ def _set_velocity_automation(root: Element, points: list[AutomationPoint]) -> No
         SubElement(velocity, "point", {"x": str(column), "y": str(value)})
 
 
+def _remove_patterns(root: Element, names: set[str]) -> None:
+    for parent in (
+        *root.findall("{*}patternSequence"),
+        *root.findall("{*}patternSequence/{*}group"),
+    ):
+        for item in parent.findall("{*}patternID"):
+            if item.text in names:
+                parent.remove(item)
+    for links in root.findall("{*}virtualPatternList"):
+        for entry in links.findall("{*}pattern"):
+            if entry.findtext("{*}name") in names:
+                links.remove(entry)
+                continue
+            for item in entry.findall("{*}virtual"):
+                if item.text in names:
+                    entry.remove(item)
+
+
 def edit_song(
-    root: Element, edit: SongEdits, resolve_sample: Callable[[FileRef], str]
+    root: Element,
+    edit: SongEdits,
+    resolve_sample: Callable[[FileRef], str],
+    load_kit: Callable[[FileRef], tuple[Element, Path]],
 ) -> None:
     collections = {
+        "drumkit",
+        "remove_patterns",
         "instruments",
         "sample_instruments",
         "sample_layers",
@@ -570,6 +758,8 @@ def edit_song(
         "tags",
     }
     _fields(root, edit.model_dump(exclude_none=True, exclude=collections))
+    if edit.drumkit is not None:
+        use_drumkit(root, *load_kit(edit.drumkit))
     instrument_list = root.find("{*}instrumentList")
     if instrument_list is None:
         instrument_list = SubElement(root, "instrumentList")
@@ -596,8 +786,11 @@ def edit_song(
         if change.id not in instruments:
             raise ValueError(f"Unknown instrument ID {change.id}.")
         _fields(
-            instruments[change.id], change.model_dump(exclude_none=True, exclude={"id"})
+            instruments[change.id],
+            change.model_dump(exclude_none=True, exclude={"id", "pan"}),
         )
+        if change.pan is not None:
+            _set_pan(instruments[change.id], change.pan)
     for layer_edit in edit.sample_layers:
         if layer_edit.instrument not in instruments:
             raise ValueError(f"Unknown instrument ID {layer_edit.instrument}.")
@@ -643,12 +836,21 @@ def edit_song(
     by_name = {
         item.findtext("{*}name", ""): item for item in patterns.findall("{*}pattern")
     }
-    if removed:
+    for name in dict.fromkeys(edit.remove_patterns):
+        if name not in by_name:
+            raise ValueError(f"Unknown pattern: {name}.")
+        patterns.remove(by_name.pop(name))
+    if edit.remove_patterns:
+        _remove_patterns(root, set(edit.remove_patterns))
+    instrument_ids = set(instruments)
+    if removed or edit.drumkit is not None:
         for note_list in patterns.findall("{*}pattern/{*}noteList"):
             for note in note_list.findall("{*}note"):
-                if int(note.findtext("{*}instrument", "-1")) in removed:
+                note_id = int(note.findtext("{*}instrument", "-1"))
+                if note_id in removed or (
+                    edit.drumkit is not None and note_id not in instrument_ids
+                ):
                     note_list.remove(note)
-    instrument_ids = set(instruments)
     for pattern_edit in edit.patterns:
         if pattern_edit.name not in by_name:
             by_name[pattern_edit.name] = _new_pattern(patterns, pattern_edit.name)
@@ -678,6 +880,7 @@ def edit_song(
 
 
 def instrument_details(song: Element, instrument_id: int) -> Fields:
+    """Describe one instrument of a song or of a drumkit manifest."""
     instrument = next(
         (
             item
@@ -690,10 +893,11 @@ def instrument_details(song: Element, instrument_id: int) -> Fields:
         raise ValueError(f"Unknown instrument ID {instrument_id}.")
     return {
         **{
-            item.tag: item.text
+            item.tag.rsplit("}", maxsplit=1)[-1]: item.text
             for item in instrument
             if isinstance(item.tag, str) and len(item) == 0
         },
+        "pan": _pan(instrument),
         "components": [
             {
                 **_values(component, "component_id", "gain"),
@@ -757,10 +961,82 @@ def load_playlist(path: Path) -> Fields:
     return {
         "name": root.findtext("{*}name"),
         "songs": [
-            _values(song, "path", "scriptEnabled")
+            _values(song, "path", "scriptPath", "scriptEnabled")
             for song in root.findall("{*}songs/{*}song")
         ],
     }
+
+
+def kit_from_song(
+    song: Element,
+    details: Fields,
+    selected: list[int] | None,
+    locate: Callable[[Element, str], Path],
+) -> tuple[Element, dict[str, Path]]:
+    """Draft a drumkit manifest from song instruments.
+
+    Returns the manifest and the sample files it needs, keyed by their name in the
+    kit folder. A drumkit stores whole samples, so trims and loops are left out.
+    """
+    instruments = song.findall("{*}instrumentList/{*}instrument")
+    if selected is not None:
+        by_id = {item.findtext("{*}id"): item for item in instruments}
+        missing = [number for number in selected if str(number) not in by_id]
+        if missing:
+            raise ValueError(f"Unknown instrument IDs: {missing}.")
+        instruments = [by_id[str(number)] for number in dict.fromkeys(selected)]
+    if not instruments:
+        raise ValueError("The song has no instruments for a drumkit.")
+    root = Element("drumkit_info", {"xmlns": KIT_NAMESPACE})
+    _fields(root, details)
+    components = SubElement(root, "componentList")
+    for component in song.findall("{*}componentList/{*}drumkitComponent"):
+        components.append(_plain(component))
+    if len(components) == 0:
+        _fields(
+            SubElement(components, "drumkitComponent"),
+            {"id": 0, "name": "Main", "volume": 1},
+        )
+    listing = SubElement(root, "instrumentList")
+    files: dict[str, Path] = {}
+    names: dict[Path, str] = {}
+    for instrument in instruments:
+        copy = _plain(instrument)
+        for tag in ("drumkitPath", "drumkit", "drumkitLookup"):
+            for stale in copy.findall(tag):
+                copy.remove(stale)
+        for layer in copy.iter("layer"):
+            filename = layer.findtext("filename")
+            if not filename:
+                continue
+            source = locate(instrument, filename)
+            if source not in names:
+                taken = {name.casefold() for name in files}
+                name, count = source.name, 1
+                while name.casefold() in taken:
+                    count += 1
+                    name = f"{source.stem}-{count}{source.suffix}"
+                names[source] = name
+                files[name] = source
+            for field in list(layer):
+                if field.tag not in KIT_LAYER_FIELDS:
+                    layer.remove(field)
+            _fields(layer, {"filename": names[source]})
+        listing.append(copy)
+    return root, files
+
+
+def enable_osc(preferences: Element, port: int) -> None:
+    """Switch on OSC control and feedback in a Hydrogen preferences document."""
+    engine = preferences.find("{*}audio_engine")
+    if engine is None:
+        engine = SubElement(preferences, "audio_engine")
+    osc = engine.find("{*}osc_configuration")
+    if osc is None:
+        osc = SubElement(engine, "osc_configuration")
+    _fields(
+        osc, {"oscServerPort": port, "oscEnabled": True, "oscFeedbackEnabled": True}
+    )
 
 
 def kit_details(path: Path) -> Fields:

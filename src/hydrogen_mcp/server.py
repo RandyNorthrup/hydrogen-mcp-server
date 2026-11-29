@@ -1,23 +1,26 @@
 """FastMCP tools, resources and stdio entry point."""
 
+import argparse
 import json
 import shutil
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path, PureWindowsPath
 from threading import Lock
 from time import monotonic, sleep
 from typing import Annotated, Literal
 
-# Only the exception type is imported. read_xml handles input with DefusedXMLParser.
-from xml.etree.ElementTree import ParseError  # nosec B405
+# Only these types are imported. read_xml handles input with DefusedXMLParser.
+from xml.etree.ElementTree import Element, ParseError  # nosec B405
 
 from fastmcp import FastMCP
 from fastmcp.utilities.types import Image
 from pydantic import Field
 
 from . import desktop, native
+from .audio import audio_details
 from .files import (
     AUDIO,
     KIT,
@@ -30,14 +33,22 @@ from .files import (
     Scope,
     Settings,
     input_file,
+    library_root,
     list_files,
     new_project_path,
     project_output,
     read_xml,
+    replace_xml,
     write_bytes,
     write_xml,
 )
-from .midi import export_midi
+from .midi import (
+    MAX_MIDI_BYTES,
+    export_midi,
+    import_midi,
+    instrument_notes,
+    note_map,
+)
 from .osc import LiveOsc, control_address, describe_controls
 from .project import (
     Fields,
@@ -45,9 +56,12 @@ from .project import (
     Label,
     Pattern,
     SongEdits,
+    blank_song,
     edit_song,
+    enable_osc,
     instrument_details,
     kit_details,
+    kit_from_song,
     load_pattern,
     load_playlist,
     make_pattern,
@@ -69,6 +83,29 @@ BitDepth = Literal[8, 16, 24, 32]
 Interpolation = Literal[0, 1, 2, 3, 4]
 SAVE_TIMEOUT = 4
 SAVE_POLL_SECONDS = 0.08
+PACKAGE = "hydrogen-mcp-server"
+try:
+    VERSION = version(PACKAGE)
+except PackageNotFoundError:  # Source tree on the path without an installed package.
+    VERSION = "0+unknown"
+INSTRUCTIONS = (
+    "Use hydrogen_list for local assets and hydrogen_controls for live action names. "
+    "File references are paths relative to the projects, user or factory folder. "
+    "Timing: 48 ticks per quarter note and 192 per 4/4 bar. Note positions, song columns "
+    "and OSC indexes are zero-based. Mixer strip numbers are one-based. "
+    "Offline: hydrogen_edit_song composes a new song file from a template or from a blank "
+    "song with a drumkit, hydrogen_import_midi converts a MIDI file, hydrogen_render "
+    "writes audio and hydrogen_read_audio confirms its length and level. Existing files "
+    "are never replaced, so choose a new output path for each version. "
+    "Live: hydrogen_launch opens the app with OSC enabled and waits until it answers. "
+    "Hydrogen OSC calls report UDP delivery only. hydrogen_status shows observed mixer "
+    "feedback and explains missing feedback in a hint. Use hydrogen_save_as for a "
+    "verified snapshot of the current song. To change notes or instruments of the open "
+    "song, call hydrogen_save_as, then hydrogen_edit_song with that file as source, then "
+    "hydrogen_open_song with the result."
+)
+SESSION_FOLDER = ".hydrogen-mcp"
+DEFAULT_PREFERENCES = "hydrogen.default.conf"
 EXTENSIONS: dict[Kind, tuple[str, ...]] = {
     "songs": SONG,
     "patterns": PATTERN,
@@ -80,24 +117,75 @@ EXTENSIONS: dict[Kind, tuple[str, ...]] = {
 
 
 def _saved_config(settings: Settings) -> Fields:
-    if not settings.config.is_file():
-        return {"preferences_file": str(settings.config), "preferences_found": False}
-    osc_config = read_xml(settings.config, "hydrogen_preferences").find(
-        ".//{*}osc_configuration"
-    )
-    return {
+    found = settings.config.is_file()
+    report: Fields = {
         "preferences_file": str(settings.config),
-        "preferences_found": True,
-        "saved_osc_enabled": osc_config.findtext("{*}oscEnabled")
-        if osc_config is not None
-        else None,
-        "saved_osc_feedback": osc_config.findtext("{*}oscFeedbackEnabled")
-        if osc_config is not None
-        else None,
-        "saved_osc_port": osc_config.findtext("{*}oscServerPort")
-        if osc_config is not None
-        else None,
+        "preferences_found": found,
     }
+    if not found:
+        return report
+    try:
+        osc = read_xml(settings.config, "hydrogen_preferences").find(
+            ".//{*}osc_configuration"
+        )
+    except (OSError, ParseError, ValueError) as error:
+        return {**report, "preferences_error": str(error)}
+    for key, tag in (
+        ("saved_osc_enabled", "oscEnabled"),
+        ("saved_osc_feedback", "oscFeedbackEnabled"),
+        ("saved_osc_port", "oscServerPort"),
+    ):
+        report[key] = osc.findtext(f"{{*}}{tag}") if osc is not None else None
+    return report
+
+
+def _osc_hint(settings: Settings, saved: Fields) -> str:
+    """Name the most likely reason that no OSC feedback arrived."""
+    if not saved.get("preferences_found") or "preferences_error" in saved:
+        return (
+            f"No readable Hydrogen preferences at {settings.config}. Open Hydrogen "
+            "with hydrogen_launch, or set HYDROGEN_CONFIG to its preferences file."
+        )
+    if saved.get("saved_osc_enabled") != "true":
+        return (
+            "OSC support is off in Hydrogen's preferences. Open Hydrogen with "
+            "hydrogen_launch, which enables OSC for that session, or enable OSC support "
+            "and OSC feedback under Preferences > OSC and restart Hydrogen."
+        )
+    if saved.get("saved_osc_port") != str(settings.port):
+        return (
+            f"Hydrogen's preferences use OSC port {saved.get('saved_osc_port')}, and this "
+            f"server sends to port {settings.port}. Set HYDROGEN_OSC_PORT to match, or "
+            "open Hydrogen with hydrogen_launch."
+        )
+    if saved.get("saved_osc_feedback") != "true":
+        return (
+            "OSC feedback is off in Hydrogen's preferences. Commands still arrive. "
+            "Enable OSC feedback under Preferences > OSC to read the mixer state."
+        )
+    return (
+        "Hydrogen is not answering on this port. Open it with hydrogen_launch. If it is "
+        "already open, restart it: Hydrogen opens its OSC listener at startup."
+    )
+
+
+def _session_preferences(settings: Settings) -> Path | None:
+    """Copy the preferences with OSC enabled, for one launched instance.
+
+    The copy lives in the projects folder. The preferences file itself stays unchanged.
+    """
+    for source in (settings.config, settings.roots["factory"] / DEFAULT_PREFERENCES):
+        try:
+            document = read_xml(source, "hydrogen_preferences")
+        except (OSError, ParseError, ValueError):
+            continue
+        enable_osc(document, settings.port)
+        destination = (
+            library_root(settings, "projects") / SESSION_FOLDER / "hydrogen.conf"
+        )
+        replace_xml(destination, document)
+        return destination
+    return None
 
 
 def _kit_manifest(settings: Settings, ref: FileRef) -> Path:
@@ -105,6 +193,20 @@ def _kit_manifest(settings: Settings, ref: FileRef) -> Path:
     if manifest.name.lower() != "drumkit.xml":
         raise ValueError("Select a drumkit.xml manifest from hydrogen_list.")
     return manifest
+
+
+def _environment(settings: Settings) -> Fields:
+    return {
+        "server_version": VERSION,
+        "application_available": shutil.which(settings.app) is not None,
+        "cli_available": shutil.which(settings.cli) is not None,
+        "windows_desktop_controls": sys.platform == "win32",
+        "roots": {key: str(path) for key, path in settings.roots.items()},
+        "missing_roots": [
+            key for key, path in settings.roots.items() if not path.is_dir()
+        ],
+        **_saved_config(settings),
+    }
 
 
 def create_server(settings: Settings) -> FastMCP:
@@ -120,16 +222,32 @@ def create_server(settings: Settings) -> FastMCP:
 
     mcp = FastMCP(
         "Hydrogen Drum Machine",
-        version="0.2.0",
-        instructions=(
-            "Use hydrogen_list for local assets and hydrogen_controls for live action names. "
-            "Hydrogen OSC calls report UDP delivery. hydrogen_status shows observed mixer feedback. "
-            "Use hydrogen_save_as when you need a verified snapshot of the current song, and "
-            "hydrogen_edit_song to compose or change files while preserving the original."
-        ),
+        version=VERSION,
+        instructions=INSTRUCTIONS,
         lifespan=lifespan,
         strict_input_validation=True,
     )
+
+    def load_kit(ref: FileRef) -> tuple[Element, Path]:
+        manifest = _kit_manifest(settings, ref)
+        return read_xml(manifest, "drumkit_info"), manifest.parent
+
+    def template_song(source: FileRef | None, destination: Path) -> Element:
+        """Load a copy of a template for a new destination, or start a blank song."""
+        if source is None:
+            return blank_song()
+        original = input_file(settings, source, SONG)
+        song = read_xml(original, "song")
+        preserve_assets(song, original, destination)
+        return song
+
+    def apply(song: Element, edit: SongEdits, destination: Path) -> None:
+        edit_song(
+            song,
+            edit,
+            lambda ref: relative_asset(input_file(settings, ref, AUDIO), destination),
+            load_kit,
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     def hydrogen_controls() -> list[Fields]:
@@ -145,14 +263,11 @@ def create_server(settings: Settings) -> FastMCP:
         """Report local paths, saved OSC settings and timestamped live mixer feedback."""
         if refresh:
             live.close()
-        return {
-            "application_available": shutil.which(settings.app) is not None,
-            "cli_available": shutil.which(settings.cli) is not None,
-            "windows_desktop_controls": sys.platform == "win32",
-            "roots": {key: str(path) for key, path in settings.roots.items()},
-            "osc": live.observe(),
-            **_saved_config(settings),
-        }
+        environment = _environment(settings)
+        feedback = live.observe()
+        if feedback["last_feedback_received_at"] is None:
+            feedback["hint"] = _osc_hint(settings, environment)
+        return {**environment, "osc": feedback}
 
     @mcp.tool(annotations=READ_ONLY)
     def hydrogen_desktop_windows() -> list[Fields]:
@@ -247,9 +362,12 @@ def create_server(settings: Settings) -> FastMCP:
 
     @mcp.tool(annotations=NEW_FILE)
     def hydrogen_launch(
-        song: FileRef | None = None, playlist: FileRef | None = None
+        song: FileRef | None = None,
+        playlist: FileRef | None = None,
+        wait_seconds: Annotated[float, Field(ge=0, le=60)] = 15,
+        enable_osc: bool = True,
     ) -> Fields:
-        """Open a new desktop Hydrogen process with an optional song or script-free playlist. Configure OSC in Hydrogen preferences to enable live control."""
+        """Open a new desktop Hydrogen process with an optional song or script-free playlist, then wait up to wait_seconds until it answers over OSC and its interface has loaded. When the saved preferences have OSC support or OSC feedback off, enable_osc starts this instance from a copy of the preferences with both on. The copy lives in the projects folder, and the preferences file itself stays unchanged."""
         if song is not None and playlist is not None:
             raise ValueError("Choose one startup file.")
         song_path = input_file(settings, song, SONG) if song is not None else None
@@ -268,10 +386,53 @@ def create_server(settings: Settings) -> FastMCP:
                 raise ValueError(
                     "Launch requires a playlist with all scripts disabled."
                 )
-        return {
-            "launcher_pid": native.launch(settings, song_path, playlist_path),
+        native.application(settings)
+        earlier: frozenset[int] = frozenset()
+        if sys.platform == "win32":
+            earlier = frozenset(
+                int(str(item["window"])) for item in desktop.list_windows(settings.app)
+            )
+        saved = _saved_config(settings)
+        answers = (
+            saved.get("saved_osc_enabled") == "true"
+            and saved.get("saved_osc_feedback") == "true"
+        )
+        preferences = settings.config
+        if enable_osc and not answers:
+            session = _session_preferences(settings)
+            if session is not None:
+                preferences, answers = session, True
+        pid = native.launch(settings, song_path, playlist_path, preferences)
+        # Drop feedback from an earlier instance. Readiness must come from this one.
+        live.close()
+        started = monotonic()
+        # OSC answers a few seconds before the interface accepts actions such as QUIT.
+        ready, loaded = (
+            live.wait_for_startup(wait_seconds) if answers else (False, False)
+        )
+        if sys.platform == "win32":
+            # Windows can check the main window itself.
+            while not (loaded := desktop.main_window_ready(settings.app, earlier)):
+                if monotonic() - started >= wait_seconds:
+                    break
+                sleep(SAVE_POLL_SECONDS)
+        result: Fields = {
+            "launcher_pid": pid,
             "requested_osc_port": settings.port,
+            "preferences_file": str(preferences),
+            "session_preferences": preferences != settings.config,
+            "osc_ready": ready,
+            "interface_ready": loaded,
+            "waited_seconds": round(monotonic() - started, 1),
         }
+        if not ready:
+            result["osc_hint"] = (
+                "Hydrogen has not answered yet. Call hydrogen_status in a few seconds."
+                if answers
+                else "OSC is off in Hydrogen's preferences. Launch with enable_osc, or "
+                "enable OSC support and OSC feedback under Preferences > OSC."
+            )
+        return result
 
     @mcp.tool(annotations=READ_ONLY)
     def hydrogen_list(
@@ -299,29 +460,78 @@ def create_server(settings: Settings) -> FastMCP:
         )
 
     @mcp.tool(annotations=NEW_FILE)
-    def hydrogen_edit_song(source: FileRef, output: Output, edit: SongEdits) -> Fields:
-        """Create a new song from a template. Edit sequencer, mixer, instruments, sample layers, playback track or velocity automation. Select reset_patterns to start with an empty sequence."""
-        original = input_file(settings, source, SONG)
-        song = read_xml(original, "song")
+    def hydrogen_edit_song(
+        output: Output, edit: SongEdits, source: FileRef | None = None
+    ) -> Fields:
+        """Create a new song from a template, or from a blank song when source is omitted. Edit sequencer, mixer, instruments, sample layers, playback track or velocity automation. Set drumkit to use the instruments of an installed kit, and reset_patterns to start with an empty sequence."""
         destination = project_output(settings, output, SONG)
-        preserve_assets(song, original, destination)
-        edit_song(
-            song,
-            edit,
-            lambda ref: relative_asset(input_file(settings, ref, AUDIO), destination),
-        )
+        song = template_song(source, destination)
+        apply(song, edit, destination)
         write_xml(destination, song)
         return {
             "path": str(destination),
             "name": song.findtext("{*}name"),
             "pattern_count": len(song.findall("{*}patternList/{*}pattern")),
+            "instrument_count": len(song.findall("{*}instrumentList/{*}instrument")),
+        }
+
+    @mcp.tool(annotations=NEW_FILE)
+    def hydrogen_import_midi(
+        source: FileRef,
+        output: Output,
+        template: FileRef | None = None,
+        drumkit: FileRef | None = None,
+        channel: Annotated[int, Field(ge=1, le=16)] | None = None,
+        pitched_instrument: InstrumentId | None = None,
+        note_lengths: bool = False,
+        pattern_prefix: Label = "MIDI",
+    ) -> Fields:
+        """Convert a Standard MIDI File into a new song with one pattern per distinct bar. Instruments come from the template song or the drumkit.xml manifest. A MIDI note plays the instrument whose MIDI output note it matches, the same mapping hydrogen_export_midi writes. Set pitched_instrument to play every other note as a key of that instrument, for a bass line or melody. Set channel 1 to 16 to read a single channel, such as 10 for drums. Notes play their whole sample unless note_lengths keeps the MIDI durations. Time signatures set the pattern sizes, and tempo changes and markers snap to bar starts."""
+        midi = input_file(settings, source, MIDI)
+        if midi.stat().st_size > MAX_MIDI_BYTES:
+            raise ValueError("The MIDI file exceeds the 16 MiB limit.")
+        destination = project_output(settings, output, SONG)
+        song = template_song(template, destination)
+        if drumkit is not None:
+            apply(song, SongEdits(drumkit=drumkit), destination)
+        bases = instrument_notes(song)
+        if not bases:
+            raise ValueError("Choose a template song or a drumkit with instruments.")
+        if pitched_instrument is not None and pitched_instrument not in bases:
+            raise ValueError(f"Unknown instrument ID {pitched_instrument}.")
+        notes, shadowed = note_map(song)
+        edit, report = import_midi(
+            midi.read_bytes(),
+            notes,
+            channel=None if channel is None else channel - 1,
+            prefix=pattern_prefix,
+            pitched=None
+            if pitched_instrument is None
+            else (pitched_instrument, bases[pitched_instrument][1]),
+            keep_lengths=note_lengths,
+        )
+        apply(song, edit, destination)
+        write_xml(destination, song)
+        return {
+            "path": str(destination),
+            **report,
+            "instruments_sharing_a_note": shadowed,
         }
 
     @mcp.tool(annotations=READ_ONLY)
     def hydrogen_read_instrument(source: FileRef, instrument: InstrumentId) -> Fields:
-        """Read a saved instrument's parameters, components, sample layers and region settings."""
+        """Read one instrument of a song or of a drumkit.xml manifest: parameters, components, sample layers and region settings."""
+        if source.path.lower().endswith(".xml"):
+            return instrument_details(
+                read_xml(_kit_manifest(settings, source), "drumkit_info"), instrument
+            )
         song = read_xml(input_file(settings, source, SONG), "song")
         return instrument_details(song, instrument)
+
+    @mcp.tool(annotations=READ_ONLY)
+    def hydrogen_read_audio(source: FileRef) -> Fields:
+        """Report channels, sample rate, bit depth, frame count and duration of a WAV, AIFF or FLAC file, such as a render or a sample. PCM and float WAV files also report peak level and whether they are silent."""
+        return audio_details(input_file(settings, source, AUDIO))
 
     @mcp.tool(annotations=READ_ONLY)
     def hydrogen_read_pattern(
@@ -392,6 +602,70 @@ def create_server(settings: Settings) -> FastMCP:
         }
 
     @mcp.tool(annotations=NEW_FILE)
+    def hydrogen_create_drumkit(
+        source: FileRef,
+        name: Label,
+        destination: Literal["projects", "user"] = "user",
+        folder: Label | None = None,
+        instruments: Annotated[
+            list[InstrumentId] | None, Field(min_length=1, max_length=1000)
+        ] = None,
+        author: Annotated[str, Field(max_length=300)] = "",
+        info: Annotated[str, Field(max_length=10_000)] = "",
+        license: Annotated[str, Field(max_length=300)] = "",
+    ) -> Fields:
+        """Create a drumkit in a new folder from the instruments of a song, such as one built with sample_instruments. Pass instrument IDs or use all instruments. The samples are copied into the kit, and Hydrogen writes and validates its manifest. The result holds a drumkit reference for hydrogen_edit_song, hydrogen_load_drumkit and hydrogen_export_drumkit. A drumkit stores whole samples, so sample trims and loops stay with the song."""
+        song_path = input_file(settings, source, SONG)
+
+        def locate(instrument: Element, filename: str) -> Path:
+            """Find a layer sample the way Hydrogen does, and keep it inside the roots."""
+            plain = filename.replace("\\", "/")
+            folders = [song_path.parent]
+            if not ("/" in plain or PureWindowsPath(plain).is_absolute()):
+                kit = instrument.findtext("{*}drumkit", "")
+                folders = [
+                    Path(path)
+                    for path in (instrument.findtext("{*}drumkitPath"),)
+                    if path
+                ] + [
+                    settings.roots[scope] / "drumkits" / kit
+                    for scope in ("user", "factory")
+                    if kit
+                ]
+            for base in folders:
+                candidate = (base / plain).resolve()
+                if candidate.is_file() and any(
+                    candidate.is_relative_to(root) for root in settings.roots.values()
+                ):
+                    return candidate
+            raise ValueError(
+                f"Sample {filename} of instrument {instrument.findtext('{*}name')} "
+                "is not a file inside the projects, user or factory folder."
+            )
+
+        manifest, samples = kit_from_song(
+            read_xml(song_path, "song"),
+            {"name": name, "author": author, "info": info, "license": license},
+            instruments,
+            locate,
+        )
+        directory = settings.roots[destination] / "drumkits"
+        if not directory.resolve().is_relative_to(settings.roots[destination]):
+            raise ValueError("Drumkit directory resolves outside the destination root.")
+        created = native.create_kit(
+            settings, manifest, samples, directory, folder or name
+        )
+        return {
+            "path": str(created),
+            "drumkit": {
+                "scope": destination,
+                "path": f"drumkits/{created.name}/drumkit.xml",
+            },
+            "instruments": len(manifest.findall("instrumentList/instrument")),
+            "samples": len(samples),
+        }
+
+    @mcp.tool(annotations=NEW_FILE)
     def hydrogen_export_drumkit(source: FileRef, output: Output) -> Fields:
         """Export a native drumkit manifest and its samples to a new .h2drumkit archive."""
         manifest = _kit_manifest(settings, source)
@@ -452,16 +726,12 @@ def create_server(settings: Settings) -> FastMCP:
 
     @mcp.tool(annotations=NEW_FILE)
     def hydrogen_export_midi(source: FileRef, output: Output) -> Fields:
-        """Export an arranged song as Standard MIDI File type 1, with tempo, instrument MIDI mappings and note events."""
+        """Export an arranged song as Standard MIDI File type 1 the way Hydrogen does: tempo and time signatures, timeline tags as markers, notes on each instrument's MIDI output note and channel, and velocity automation. skipped_notes counts notes with no sound or no valid MIDI pitch."""
         song = read_xml(input_file(settings, source, SONG), "song")
         destination = project_output(settings, output, MIDI)
-        payload, event_count = export_midi(song)
+        payload, report = export_midi(song)
         write_bytes(destination, payload)
-        return {
-            "path": str(destination),
-            "bytes": len(payload),
-            "note_events": event_count,
-        }
+        return {"path": str(destination), "bytes": len(payload), **report}
 
     return mcp
 
@@ -470,7 +740,22 @@ mcp = create_server(Settings.from_env())
 
 
 def main() -> None:
-    """Launch the local MCP stdio transport."""
+    """Launch the local MCP stdio transport, or report the installation with --check."""
+    parser = argparse.ArgumentParser(
+        prog="hydrogen-mcp",
+        description="Local MCP server for the Hydrogen drum machine. Runs over stdio.",
+    )
+    parser.add_argument("--version", action="version", version=f"{PACKAGE} {VERSION}")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="print the detected Hydrogen paths as JSON and exit with status 1 when the app or h2cli is missing",
+    )
+    if parser.parse_args().check:
+        report = _environment(Settings.from_env())
+        print(json.dumps(report, indent=2))
+        available = report["application_available"] and report["cli_available"]
+        raise SystemExit(0 if available else 1)
     mcp.run(transport="stdio", show_banner=False)
 
 
