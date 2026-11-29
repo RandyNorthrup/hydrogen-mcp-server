@@ -29,10 +29,12 @@ from hydrogen_mcp.files import (
     input_file,
     project_output,
     read_xml,
+    replace_xml,
     write_bytes,
 )
 from hydrogen_mcp.native import osc_support, unpack_kit
 from hydrogen_mcp.osc import LiveOsc
+from hydrogen_mcp.project import kit_from_song
 from hydrogen_mcp.server import create_server
 
 
@@ -306,6 +308,12 @@ def add_kit(settings: Settings, folder: str = "Test Kit", xml: str = KIT_XML) ->
     kit.mkdir(parents=True)
     (kit / "drumkit.xml").write_text(xml, encoding="utf-8")
     return kit
+
+
+def read_xml_text(text: str, folder: Path) -> Any:
+    path = folder / "document.xml"
+    path.write_text(text, encoding="utf-8")
+    return read_xml(path, "hydrogen_preferences")
 
 
 def session(settings: Settings, flow: Callable[[Client[Any]], Awaitable[None]]) -> None:
@@ -664,6 +672,16 @@ def test_audio_details_cover_every_rendered_format(settings: Settings) -> None:
         "tone.opus": ("ogg", "opus", 48_000, None, 11_464, None),
     }
     assert {path.name for path in fixtures.iterdir()} == set(expected)
+    mp3 = (fixtures / "tone.mp3").read_bytes()
+    assert mp3[:2] == b"\xff\xe3"  # MPEG 2.5 Layer III without a checksum.
+    # The same file with a checksum: two extra bytes sit between header and side data.
+    (projects / "checksum.mp3").write_bytes(b"\xff\xe2" + mp3[2:4] + bytes(2) + mp3[4:])
+    # The same audio without the first frame, which holds the length header. At
+    # 32 kbit/s and 8 kHz a frame is 72 * 32000 / 8000 = 288 bytes long.
+    assert mp3[288:290] == bytes([0xFF, 0xE3])
+    # The length header of the fixture counts five audio frames after it.
+    assert (mp3[21:25], int.from_bytes(mp3[29:33], "big")) == (b"Xing", 5)
+    (projects / "headerless.mp3").write_bytes(mp3[288:])
 
     async def flow(client: Client[Any]) -> None:
         for name, values in expected.items():
@@ -681,6 +699,15 @@ def test_audio_details_cover_every_rendered_format(settings: Settings) -> None:
             assert found["duration_seconds"] == pytest.approx(
                 values[4] / values[2], abs=1e-6
             ), name
+        checksum = await call(
+            client, "hydrogen_read_audio", source={"path": "checksum.mp3"}
+        )
+        assert checksum["frames"] == frames
+        # Five audio frames of 576 samples, with the encoder delay still in them.
+        headerless = await call(
+            client, "hydrogen_read_audio", source={"path": "headerless.mp3"}
+        )
+        assert (headerless["frames"], headerless["sample_rate"]) == (5 * 576, 8000)
 
     session(settings, flow)
 
@@ -843,6 +870,90 @@ def test_osc_support_is_read_from_the_application(
     session(built_without, flow)
 
 
+def test_drumkit_samples_in_folders_get_paths_hydrogen_reads(
+    settings: Settings,
+) -> None:
+    nested = (
+        KIT_XML.replace("Test Kit", "Nested Kit")
+        .replace("<filename>low.wav", "<filename>./low.wav")
+        .replace("<filename>high.wav", "<filename>sub/high.wav")
+    )
+    kit = add_kit(settings, "Nested Kit", nested).resolve()
+    (kit / "sub").mkdir()
+    (kit / "low.wav").write_bytes(riff(1, 1, 8000, 16, bytes(16)))
+    (kit / "sub" / "high.wav").write_bytes(riff(1, 1, 8000, 16, bytes(32)))
+
+    async def flow(client: Client[Any]) -> None:
+        await call(
+            client,
+            "hydrogen_edit_song",
+            output="nested.h2song",
+            edit={
+                "drumkit": {"scope": "user", "path": "drumkits/Nested Kit/drumkit.xml"}
+            },
+        )
+        # Hydrogen reads a song layer with a folder in its name relative to the song.
+        low = await call(
+            client,
+            "hydrogen_read_instrument",
+            source={"path": "nested.h2song"},
+            instrument=3,
+        )
+        high = await call(
+            client,
+            "hydrogen_read_instrument",
+            source={"path": "nested.h2song"},
+            instrument=5,
+        )
+        assert low["components"][0]["layers"][0]["filename"] == "low.wav"
+        assert high["components"][0]["layers"][0]["filename"] == str(
+            kit / "sub" / "high.wav"
+        )
+        assert low["drumkitPath"] == str(kit)
+
+    session(settings, flow)
+    song = read_xml(settings.roots["projects"] / "nested.h2song", "song")
+    located: list[str] = []
+
+    def locate(_instrument: object, filename: str) -> Path:
+        located.append(filename)
+        return kit / "sub" / "high.wav" if "sub" in filename else kit / "low.wav"
+
+    manifest, samples = kit_from_song(song, {"name": "Flat"}, None, locate)
+    assert located == ["low.wav", str(kit / "sub" / "high.wav")]
+    assert samples == {"low.wav": kit / "low.wav", "high.wav": kit / "sub" / "high.wav"}
+    assert [node.text for node in manifest.iter("filename")] == ["low.wav", "high.wav"]
+    # A sample must never take the name of the manifest.
+    _, reserved = kit_from_song(
+        song, {"name": "Flat"}, [3], lambda _instrument, _name: kit / "drumkit.xml"
+    )
+    assert list(reserved) == ["drumkit-2.xml"]
+
+
+def test_server_owned_files_stay_inside_the_projects_folder(tmp_path: Path) -> None:
+    root = tmp_path / "projects"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    document = read_xml_text(
+        "<hydrogen_preferences><a>1</a></hydrogen_preferences>", tmp_path
+    )
+    replace_xml(root, root / ".hydrogen-mcp" / "hydrogen.conf", document)
+    replace_xml(root, root / ".hydrogen-mcp" / "hydrogen.conf", document)
+    assert (
+        (root / ".hydrogen-mcp" / "hydrogen.conf")
+        .read_bytes()
+        .endswith(b"<hydrogen_preferences><a>1</a></hydrogen_preferences>")
+    )
+    try:
+        (root / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("This account cannot create symbolic links.")
+    with pytest.raises(ValueError, match="outside its configured root"):
+        replace_xml(root, root / "linked" / "hydrogen.conf", document)
+    assert list(outside.iterdir()) == []
+
+
 def midi_track(*events: bytes) -> bytes:
     body = b"".join(events) + b"\x00\xff\x2f\x00"
     return b"MTrk" + struct.pack(">I", len(body)) + body
@@ -988,6 +1099,13 @@ def test_midi_import_reads_meters_keys_lengths_and_markers(settings: Settings) -
     (projects / "song.mid").write_bytes(
         b"MThd" + struct.pack(">IHHH", 6, 0, 1, 96) + track
     )
+    # The note ends on the first track and starts on the second: tracks play together.
+    (projects / "odd.mid").write_bytes(
+        b"MThd"
+        + struct.pack(">IHHH", 6, 1, 2, 96)
+        + midi_track(b"\x00\xff\x58\x04\x11\x02\x18\x08", b"\x60\x89\x24\x00")
+        + midi_track(b"\x00\x99\x24\x64")
+    )
     template = {"scope": "user", "path": "kit.h2song"}
 
     async def flow(client: Client[Any]) -> None:
@@ -1047,6 +1165,27 @@ def test_midi_import_reads_meters_keys_lengths_and_markers(settings: Settings) -
         )
         assert drums["unmapped_notes"] == {"33": 1}
         assert (drums["patterns"], drums["notes"]) == (2, 4)
+        odd = await call(
+            client,
+            "hydrogen_import_midi",
+            source={"path": "odd.mid"},
+            output="odd.h2song",
+            template=template,
+            note_lengths=True,
+        )
+        # 17/4 is longer than a Hydrogen pattern, so the bars stay 4/4.
+        assert odd["time_signatures"] == ["4/4"]
+        assert odd["ignored_time_signatures"] == 1
+        split = await call(
+            client,
+            "hydrogen_read_song",
+            source={"path": "odd.h2song"},
+            pattern="MIDI 001",
+        )
+        assert [
+            (note["position"], note["length"])
+            for note in split["selected_pattern"]["notes"]
+        ] == [("0", "48")]
         with pytest.raises(ToolError, match="Unknown instrument ID 5"):
             await call(
                 client,
@@ -1091,6 +1230,18 @@ def test_midi_export_matches_hand_assembled_file(settings: Settings) -> None:
         '<point x="1" y="0.5"/></path></automationPaths></song>',
         encoding="utf-8",
     )
+    (settings.roots["user"] / "short.h2song").write_text(
+        "<song><name>Short</name><bpm>120</bpm><instrumentList>"
+        "<instrument><id>7</id><name>Kick</name><midiOutNote>36</midiOutNote></instrument>"
+        "</instrumentList><patternList>"
+        "<pattern><name>Nine</name><size>9</size><denominator>4</denominator><noteList>"
+        + note(0, 7, extra="<key>C#0</key>")
+        + "</noteList></pattern><pattern><name>Third</name><size>64</size>"
+        "<denominator>4</denominator><noteList>" + note(0, 7) + "</noteList></pattern>"
+        "</patternList><patternSequence><group><patternID>Nine</patternID></group>"
+        "<group><patternID>Third</patternID></group></patternSequence></song>",
+        encoding="utf-8",
+    )
     # Velocity automation falls from 1 to 0.5 over the first column: 127, 122, 95, then 64.
     conductor = bytes.fromhex(
         "00ff5103"
@@ -1133,6 +1284,15 @@ def test_midi_export_matches_hand_assembled_file(settings: Settings) -> None:
             output="export.mid",
         )
         assert (report["note_events"], report["skipped_notes"]) == (8, 2)
+        assert report["columns_without_time_signature"] == 0
+        short = await call(
+            client,
+            "hydrogen_export_midi",
+            source={"scope": "user", "path": "short.h2song"},
+            output="short.mid",
+        )
+        assert (short["note_events"], short["skipped_notes"]) == (4, 0)
+        assert short["columns_without_time_signature"] == 1
         assert report["bytes"] == len(expected)
         back = await call(
             client,
@@ -1159,6 +1319,12 @@ def test_midi_export_matches_hand_assembled_file(settings: Settings) -> None:
 
     session(settings, flow)
     assert (settings.roots["projects"] / "export.mid").read_bytes() == expected
+    short = (settings.roots["projects"] / "short.mid").read_bytes()
+    # Nine ticks are three 64th notes. Sixty-four ticks fit no MIDI time signature.
+    assert b"\x00\xff\x58\x04\x03\x06\x18\x08" in short
+    assert short.count(b"\xff\x58") == 1
+    # Hydrogen plays a note with an unreadable key as C0, on the output note itself.
+    assert b"\x00\x99\x24\x7f" in short
 
 
 def test_output_without_hard_links_keeps_existing_files(

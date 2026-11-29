@@ -44,6 +44,7 @@ SYSTEM_DATA_BYTES = {0xF1: 1, 0xF2: 2, 0xF3: 1}
 NOTE_OFF, NOTE_ON = 0, 1
 Event = tuple[int, bytes]
 Meter = tuple[int, int]
+# MIDI time signature denominators and the pattern denominator Hydrogen shows for them.
 DENOMINATORS: dict[int, Literal[1, 2, 4, 8, 16, 32]] = {
     1: 1,
     2: 2,
@@ -51,6 +52,7 @@ DENOMINATORS: dict[int, Literal[1, 2, 4, 8, 16, 32]] = {
     8: 8,
     16: 16,
     32: 32,
+    64: 32,
 }
 
 
@@ -86,8 +88,8 @@ def _pitch(key: str, base: int) -> int:
     pitch_class = key.rstrip("-0123456789")
     try:
         return base + KEYS.index(pitch_class) + 12 * int(key[len(pitch_class) :])
-    except ValueError as error:
-        raise ValueError(f"Invalid Hydrogen note key: {key}.") from error
+    except ValueError:
+        return base  # Hydrogen plays a note with an unreadable key as C0.
 
 
 def instrument_notes(song: Element) -> dict[int, tuple[int, int]]:
@@ -210,8 +212,11 @@ def _automation_value(points: list[tuple[float, float]], x: float) -> float:
 
 
 def _meter(length: int, denominator: int) -> Meter | None:
-    """Express a column length as a time signature when one fits exactly."""
-    for candidate in dict.fromkeys((denominator, 4, 8, 16, 32)):
+    """Express a column length as a time signature when one fits exactly.
+
+    A 64th note is three ticks, so a length that is no multiple of three has no MIDI meter.
+    """
+    for candidate in dict.fromkeys((denominator, 4, 8, 16, 32, 64)):
         numerator, remainder = divmod(length * candidate, TICKS_PER_BAR)
         if candidate in DENOMINATORS and remainder == 0 and 1 <= numerator <= 255:
             return numerator, candidate
@@ -248,7 +253,7 @@ def export_midi(song: Element) -> tuple[bytes, Fields]:
     notes: list[tuple[int, int, bytes]] = []
     conductor = [(0, _tempo(tempos.pop(0, float(song.findtext("{*}bpm", "120")))))]
     meter: Meter | None = None
-    skipped = 0
+    skipped = unmetered = 0
     cursor = 0
     for column, entries in enumerate(sequence):
         if column in tempos:
@@ -268,6 +273,7 @@ def export_midi(song: Element) -> tuple[bytes, Fields]:
         longest = max(playing.values(), key=lambda part: part.length, default=None)
         length = TICKS_PER_BAR if longest is None else longest.length
         signature = _meter(length, 4 if longest is None else longest.denominator)
+        unmetered += signature is None
         if signature is not None and signature != meter:
             meter = signature
             conductor.append(
@@ -322,6 +328,7 @@ def export_midi(song: Element) -> tuple[bytes, Fields]:
     return header + _track(conductor, cursor) + _track(ordered, cursor), {
         "note_events": len(notes),
         "skipped_notes": skipped,
+        "columns_without_time_signature": unmetered,
     }
 
 
@@ -337,7 +344,8 @@ class _Hit:
 @dataclass
 class _Performance:
     division: int
-    hits: list[_Hit] = field(default_factory=list)
+    # Tick, channel, note and velocity of every note on and note off, in file order.
+    notes: list[tuple[int, int, int, int]] = field(default_factory=list)
     tempos: dict[int, float] = field(default_factory=dict)
     meters: dict[int, Meter] = field(default_factory=dict)
     markers: dict[int, str] = field(default_factory=dict)
@@ -370,7 +378,6 @@ def _read_meta(kind: int, body: bytes, tick: int, result: _Performance) -> None:
 def _read_track(data: bytes, offset: int, end: int, result: _Performance) -> None:
     tick = 0
     running = 0
-    sounding: dict[tuple[int, int], list[_Hit]] = {}
     while offset < end:
         delta, offset = _quantity(data, offset)
         tick += delta
@@ -402,16 +409,11 @@ def _read_track(data: bytes, offset: int, end: int, result: _Performance) -> Non
             size = 1 if 0xC0 <= status < 0xE0 else 2
             first, second = data[offset], data[offset + size - 1]
             offset += size
-            kind, channel = status & 0xF0, status & 15
-            if kind == 0x90 and second > 0:
-                if len(result.hits) >= MAX_NOTE_EVENTS:
+            if status & 0xE0 == 0x80:  # Note off and note on.
+                if len(result.notes) >= 2 * MAX_NOTE_EVENTS:
                     raise ValueError("MIDI import exceeds the 250,000 note limit.")
-                hit = _Hit(tick, channel, first, second)
-                result.hits.append(hit)
-                sounding.setdefault((channel, first), []).append(hit)
-            elif kind in {0x80, 0x90} and sounding.get((channel, first)):
-                started = sounding[channel, first].pop(0)
-                started.duration = tick - started.tick
+                velocity = second if status & 0xF0 == 0x90 else 0
+                result.notes.append((tick, status & 15, first, velocity))
 
 
 def _read_file(data: bytes) -> _Performance:
@@ -439,33 +441,49 @@ def _read_file(data: bytes) -> _Performance:
     return result
 
 
-def _bar_starts(
-    meters: dict[int, Meter], last: int
-) -> tuple[list[int], list[tuple[int, Literal[1, 2, 4, 8, 16, 32]]]]:
+def _hits(performance: _Performance) -> list[_Hit]:
+    """Pair every note on with its note off. The tracks of a file play together."""
+    hits: list[_Hit] = []
+    sounding: dict[tuple[int, int], list[_Hit]] = {}
+    # A stable sort keeps file order within a tick, with note offs first.
+    for tick, channel, note, velocity in sorted(
+        performance.notes, key=lambda event: (event[0], event[3] > 0)
+    ):
+        if velocity > 0:
+            if len(hits) >= MAX_NOTE_EVENTS:
+                raise ValueError("MIDI import exceeds the 250,000 note limit.")
+            hit = _Hit(tick, channel, note, velocity)
+            hits.append(hit)
+            sounding.setdefault((channel, note), []).append(hit)
+        elif sounding.get((channel, note)):
+            started = sounding[channel, note].pop(0)
+            started.duration = tick - started.tick
+    return hits
+
+
+def _bar_length(meter: Meter) -> int | None:
+    """Length in Hydrogen ticks of one bar, or None when no pattern can hold it."""
+    numerator, denominator = meter
+    if denominator not in DENOMINATORS:
+        return None
+    length, remainder = divmod(TICKS_PER_BAR * numerator, denominator)
+    return length if remainder == 0 and 1 <= length <= MAX_PATTERN_TICKS else None
+
+
+def _bar_starts(meters: dict[int, Meter], last: int) -> tuple[list[int], list[Meter]]:
     """Lay out bars up to the last note. A meter change applies from the next bar start."""
     changes = sorted(meters.items())
     starts: list[int] = []
-    shapes: list[tuple[int, Literal[1, 2, 4, 8, 16, 32]]] = []
+    shapes: list[Meter] = []
     start = 0
     while start <= last:
         index = bisect_right(changes, (start, (256, 0)))
-        numerator, denominator = changes[index - 1][1] if index else (4, 4)
-        length, remainder = (
-            divmod(TICKS_PER_BAR * numerator, denominator) if denominator else (0, 1)
-        )
-        if (
-            denominator not in DENOMINATORS
-            or remainder
-            or not 1 <= length <= MAX_PATTERN_TICKS
-        ):
-            raise ValueError(
-                f"Time signature {numerator}/{denominator} does not fit a Hydrogen pattern."
-            )
+        meter = changes[index - 1][1] if index else (4, 4)
         if len(starts) >= MAX_COLUMNS:
             raise ValueError("The MIDI file is longer than 4096 bars.")
         starts.append(start)
-        shapes.append((length, DENOMINATORS[denominator]))
-        start += length
+        shapes.append(meter)
+        start += _bar_length(meter) or TICKS_PER_BAR
     return starts, shapes
 
 
@@ -493,7 +511,7 @@ def import_midi(
 
     placed: list[tuple[int, int, str, int, int]] = []
     unmapped: Counter[int] = Counter()
-    for hit in performance.hits:
+    for hit in _hits(performance):
         if channel is not None and hit.channel != channel:
             continue
         if hit.note in notes:
@@ -515,10 +533,13 @@ def import_midi(
         raise ValueError(
             "No MIDI note matches an instrument. Check the drumkit and channel."
         )
-    starts, shapes = _bar_starts(
-        {position(tick): meter for tick, meter in performance.meters.items()},
-        max(item[0] for item in placed),
-    )
+    # A meter that no Hydrogen pattern can hold is ignored: the earlier one stays.
+    meters = {
+        position(tick): meter
+        for tick, meter in performance.meters.items()
+        if _bar_length(meter) is not None
+    }
+    starts, shapes = _bar_starts(meters, max(item[0] for item in placed))
 
     def column(tick: int) -> int:
         return bisect_right(starts, position(tick)) - 1
@@ -532,10 +553,11 @@ def import_midi(
     names: dict[tuple[object, ...], str] = {}
     patterns: list[Pattern] = []
     arrangement: list[list[str]] = []
-    for bar, (size, denominator) in enumerate(shapes):
+    for bar, meter in enumerate(shapes):
         if bar not in bars:
             arrangement.append([])
             continue
+        size, denominator = _bar_length(meter) or TICKS_PER_BAR, DENOMINATORS[meter[1]]
         content = (
             size,
             denominator,
@@ -565,16 +587,17 @@ def import_midi(
                 )
             )
         arrangement.append([names[content]])
+    end = starts[-1] + (_bar_length(shapes[-1]) or TICKS_PER_BAR)
     # The earliest tempo event and marker in a bar belong to that whole column.
     tempos = {
         column(tick): min(max(bpm, MIN_BPM), MAX_BPM)
         for tick, bpm in sorted(performance.tempos.items(), reverse=True)
-        if position(tick) < starts[-1] + shapes[-1][0]
+        if position(tick) < end
     }
     tags = {
         column(tick): text
         for tick, text in sorted(performance.markers.items(), reverse=True)
-        if position(tick) < starts[-1] + shapes[-1][0]
+        if position(tick) < end
     }
     bpm = tempos.get(0, 120.0)
     changes = len({bpm, *tempos.values()}) > 1
@@ -593,13 +616,14 @@ def import_midi(
         else [],
         tags=[TimelineTag(column=bar, text=text) for bar, text in sorted(tags.items())],
     )
-    signatures = [f"{size * den // TICKS_PER_BAR}/{den}" for size, den in shapes]
+    signatures = [f"{numerator}/{denominator}" for numerator, denominator in shapes]
     return edits, {
         "bars": len(arrangement),
         "patterns": len(patterns),
         "notes": sum(len(cell) for cell in bars.values()),
         "bpm": round(bpm, 3),
         "time_signatures": list(dict.fromkeys(signatures)),
+        "ignored_time_signatures": len(performance.meters) - len(meters),
         "tempo_markers": len(tempos) if changes else 0,
         "tags": len(tags),
         "unmapped_notes": {

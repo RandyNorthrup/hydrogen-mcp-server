@@ -23,7 +23,7 @@ MAX_PEAK_BYTES = 512 * 1024 * 1024
 SCAN_BYTES = 1 << 20
 OGG_PAGE_BYTES = 65_307
 OPUS_RATE = 48_000
-MAX_MP3_FRAMES = 4_000_000
+MAX_MP3_SCAN_BYTES = 256 * 1024 * 1024
 VOC_MAGIC = b"Creative Voice File\x1a"
 AU_ENCODINGS = {
     1: ("mu-law", 1),
@@ -374,7 +374,9 @@ def _mp3(stream: BinaryIO, size: int) -> Details:
     length, rate, channels, samples, mpeg1 = first
     frame = window[offset : offset + length]
     side = (32 if channels == 2 else 17) if mpeg1 else (17 if channels == 2 else 9)
-    info = frame[4 + side :]
+    # A cleared protection bit puts a two-byte checksum in front of the side information.
+    checksum = 0 if frame[1] & 1 else 2
+    info = frame[4 + checksum + side :]
     if info[:4] in {b"Xing", b"Info"} and len(info) >= 12 and info[7] & 1:
         total = int.from_bytes(info[8:12], "big") * samples
         cursor = 12 + (4 if info[7] & 2 else 0) + (100 if info[7] & 4 else 0)
@@ -385,12 +387,14 @@ def _mp3(stream: BinaryIO, size: int) -> Details:
             total -= encoder[21] << 4 | encoder[22] >> 4
             total -= (encoder[22] & 15) << 8 | encoder[23]
         return _details("mp3", "mp3", channels, rate, None, max(0, total))
-    total = 0
-    position = start + offset
-    for _ in range(MAX_MP3_FRAMES):
-        stream.seek(position)
-        current = _mp3_frame(stream.read(4))
-        if current is None or position + current[0] > size:
+    # No length header: count the frames. The file is read once, within a fixed budget.
+    if size - start - offset > MAX_MP3_SCAN_BYTES:
+        raise ValueError("The MP3 file has no length header and exceeds 256 MiB.")
+    stream.seek(start + offset)
+    data = stream.read()
+    total = position = 0
+    while (current := _mp3_frame(data[position : position + 4])) is not None:
+        if position + current[0] > len(data):
             break
         total += current[3]
         position += current[0]

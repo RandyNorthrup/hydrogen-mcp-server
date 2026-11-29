@@ -684,6 +684,55 @@ def test_native_drumkit_from_song_instruments(tmp_path: Path) -> None:
                     name="Tone Kit",
                     destination="projects",
                 )
+            # The same kit with one sample behind ./ and the other in a folder.
+            nested = projects / "drumkits" / "Nested Kit"
+            shutil.copytree(folder, nested)
+            (nested / "sub").mkdir()
+            (nested / "high.wav").rename(nested / "sub" / "high.wav")
+            manifest = nested / "drumkit.xml"
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8")
+                .replace("<filename>low.wav", "<filename>./low.wav")
+                .replace("<filename>high.wav", "<filename>sub/high.wav"),
+                encoding="utf-8",
+            )
+            # A soft note on the second instrument plays its first layer, high.wav.
+            for instrument, velocity in ((0, 0.8), (1, 0.3)):
+                name = f"nested-{instrument}"
+                await call(
+                    client,
+                    "hydrogen_edit_song",
+                    output=f"{name}.h2song",
+                    edit={
+                        "drumkit": {
+                            "scope": "projects",
+                            "path": "drumkits/Nested Kit/drumkit.xml",
+                        },
+                        "patterns": [
+                            {
+                                "name": "A",
+                                "notes": [
+                                    {
+                                        "instrument": instrument,
+                                        "position": 0,
+                                        "velocity": velocity,
+                                    }
+                                ],
+                            }
+                        ],
+                        "arrangement": [["A"]],
+                    },
+                )
+                await call(
+                    client,
+                    "hydrogen_render",
+                    source={"path": f"{name}.h2song"},
+                    output=f"{name}.wav",
+                )
+                heard = await call(
+                    client, "hydrogen_read_audio", source={"path": f"{name}.wav"}
+                )
+                assert heard["silent"] is False, name
             part = await call(
                 client,
                 "hydrogen_create_drumkit",

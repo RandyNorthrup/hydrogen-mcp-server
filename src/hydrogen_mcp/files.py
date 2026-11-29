@@ -276,7 +276,9 @@ def write_xml(destination: Path, document: Element) -> None:
 def publish(staged: Path, destination: Path) -> None:
     """Give a finished file its final name. An existing destination is never replaced.
 
-    staged must sit on the same volume. Readers never see a partly written file.
+    staged must sit on the same volume. Readers never see partly written content.
+    Where a POSIX file system has no hard links, the name is claimed with an empty
+    file for the instant before the finished file takes its place.
     """
     try:
         destination.hardlink_to(staged)
@@ -297,11 +299,12 @@ def publish(staged: Path, destination: Path) -> None:
         raise
 
 
-def replace_xml(destination: Path, document: Element) -> None:
-    """Write a file this server owns, replacing an earlier version in one step."""
+def replace_xml(root: Path, destination: Path, document: Element) -> None:
+    """Write a file this server owns under root, replacing an earlier version in one step."""
     payload = tostring(document, encoding="UTF-8", xml_declaration=True)
     _parse_xml(payload)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    _contained(root, destination.parent.resolve(strict=True))
     with tempfile.TemporaryDirectory(
         prefix=".hydrogen-mcp-", dir=destination.parent
     ) as temporary:

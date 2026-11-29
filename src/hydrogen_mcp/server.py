@@ -195,10 +195,9 @@ def _session_preferences(settings: Settings) -> Path | None:
         except (OSError, ParseError, ValueError):
             continue
         enable_osc(document, settings.port)
-        destination = (
-            library_root(settings, "projects") / SESSION_FOLDER / "hydrogen.conf"
-        )
-        replace_xml(destination, document)
+        root = library_root(settings, "projects")
+        destination = root / SESSION_FOLDER / "hydrogen.conf"
+        replace_xml(root, destination, document)
         return destination
     return None
 
@@ -553,7 +552,7 @@ def create_server(settings: Settings) -> FastMCP:
 
     @mcp.tool(annotations=READ_ONLY)
     def hydrogen_read_audio(source: FileRef) -> Fields:
-        """Report channels, sample rate, bit depth, frame count and duration of a WAV, AIFF or FLAC file, such as a render or a sample. PCM and float WAV files also report peak level and whether they are silent."""
+        """Report channels, sample rate, frame count and duration of an audio file, such as a render or a sample, in any format Hydrogen renders: WAV, Wave64, AIFF, AU, CAF, FLAC, Ogg Vorbis, Opus, MP3 and VOC. PCM and float files in WAV, Wave64, AIFF, AU and CAF also report bit depth, peak level and whether they are silent."""
         return audio_details(input_file(settings, source, AUDIO))
 
     @mcp.tool(annotations=READ_ONLY)
@@ -643,18 +642,17 @@ def create_server(settings: Settings) -> FastMCP:
         def locate(instrument: Element, filename: str) -> Path:
             """Find a layer sample the way Hydrogen does, and keep it inside the roots."""
             plain = filename.replace("\\", "/")
-            folders = [song_path.parent]
-            if not ("/" in plain or PureWindowsPath(plain).is_absolute()):
-                kit = instrument.findtext("{*}drumkit", "")
-                folders = [
-                    Path(path)
-                    for path in (instrument.findtext("{*}drumkitPath"),)
-                    if path
-                ] + [
-                    settings.roots[scope] / "drumkits" / kit
-                    for scope in ("user", "factory")
-                    if kit
-                ]
+            kit = instrument.findtext("{*}drumkit", "")
+            kits = [
+                Path(path) for path in (instrument.findtext("{*}drumkitPath"),) if path
+            ] + [
+                settings.roots[scope] / "drumkits" / kit
+                for scope in ("user", "factory")
+                if kit
+            ]
+            # A name with a folder is relative to the song first, as in Hydrogen.
+            named = "/" in plain or PureWindowsPath(plain).is_absolute()
+            folders = [song_path.parent, *kits] if named else kits
             for base in folders:
                 candidate = (base / plain).resolve()
                 if candidate.is_file() and any(
@@ -749,7 +747,7 @@ def create_server(settings: Settings) -> FastMCP:
 
     @mcp.tool(annotations=NEW_FILE)
     def hydrogen_export_midi(source: FileRef, output: Output) -> Fields:
-        """Export an arranged song as Standard MIDI File type 1 the way Hydrogen does: tempo and time signatures, timeline tags as markers, notes on each instrument's MIDI output note and channel, and velocity automation. skipped_notes counts notes with no sound or no valid MIDI pitch."""
+        """Export an arranged song as Standard MIDI File type 1 the way Hydrogen does: tempo and time signatures, timeline tags as markers, notes on each instrument's MIDI output note and channel, and velocity automation. skipped_notes counts notes that make no sound, sit outside their pattern, belong to no instrument or fall outside the MIDI pitch range. columns_without_time_signature counts columns whose length no MIDI time signature can express."""
         song = read_xml(input_file(settings, source, SONG), "song")
         destination = project_output(settings, output, MIDI)
         payload, report = export_midi(song)

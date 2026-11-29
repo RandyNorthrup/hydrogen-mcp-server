@@ -7,7 +7,7 @@
 - Start a song from nothing: `hydrogen_edit_song` works without a template, and the `drumkit` edit gives a song the instruments of any installed kit.
 - `hydrogen_import_midi` converts Standard MIDI Files into patterns and an arrangement, with time signatures, tempo changes, markers, a pitched instrument for melodic notes, and optional note lengths.
 - `hydrogen_create_drumkit` builds a validated drumkit from the instruments of a song.
-- `hydrogen_read_audio` reports the length and format of every audio format Hydrogen renders, and the peak level of PCM files.
+- `hydrogen_read_audio` reports the length and format of every audio format Hydrogen renders, and the peak level of PCM and float files in WAV, Wave64, AIFF, AU, and CAF.
 - `add_notes` and `remove_patterns` song edits, the metronome volume, and stop-note and hi-hat group settings for instruments.
 - `hydrogen_launch` waits until Hydrogen answers and its interface is ready, can start it with OSC enabled from a copy of the preferences, and declines to start a second instance on an OSC port that already answers.
 - `hydrogen_status` explains missing OSC feedback and reports whether the Hydrogen build has OSC. The official macOS app is built without it.

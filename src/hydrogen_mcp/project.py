@@ -373,7 +373,22 @@ def use_drumkit(root: Element, kit: Element, folder: Path) -> None:
         for tag in ("drumkitPath", "drumkit", "drumkitLookup"):
             for stale in instrument.findall(tag):
                 instrument.remove(stale)
-        # Hydrogen resolves the plain sample names of a kit against this folder.
+        # Hydrogen resolves the plain sample names of a kit against this folder. It
+        # reads a song layer that names a folder relative to the song, so such a
+        # sample gets its full path in the kit.
+        for sample in instrument.iter("filename"):
+            plain = (sample.text or "").replace("\\", "/")
+            if (
+                not plain
+                or Path(plain).is_absolute()
+                or PureWindowsPath(plain).is_absolute()
+            ):
+                continue
+            while plain.startswith("./"):
+                plain = plain[2:]
+            sample.text = (
+                str(folder.joinpath(*plain.split("/"))) if "/" in plain else plain
+            )
         _fields(instrument, {"drumkitPath": folder, "drumkit": name})
         instrument_list.append(instrument)
     components = _replace(root, "componentList")
@@ -1011,7 +1026,8 @@ def kit_from_song(
                 continue
             source = locate(instrument, filename)
             if source not in names:
-                taken = {name.casefold() for name in files}
+                # The manifest owns the name drumkit.xml in the kit folder.
+                taken = {name.casefold() for name in files} | {"drumkit.xml"}
                 name, count = source.name, 1
                 while name.casefold() in taken:
                     count += 1
