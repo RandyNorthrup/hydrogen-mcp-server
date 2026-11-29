@@ -1,17 +1,17 @@
 # Hydrogen MCP Server
 
-![Hydrogen MCP Server banner with a charcoal drum sequencer and illuminated mint and amber pads](docs/assets/hydrogen-banner.jpg)
+![Hydrogen MCP Server banner with a charcoal drum sequencer and illuminated mint and amber pads](https://raw.githubusercontent.com/RandyNorthrup/hydrogen-mcp-server/main/docs/assets/hydrogen-banner.jpg)
 
 **Sequence, mix, and render Hydrogen projects from your local MCP client.**
 
 [![Checks](https://github.com/RandyNorthrup/hydrogen-mcp-server/actions/workflows/quality.yml/badge.svg?branch=main)](https://github.com/RandyNorthrup/hydrogen-mcp-server/actions/workflows/quality.yml)
-[![Latest release](https://img.shields.io/github/v/release/RandyNorthrup/hydrogen-mcp-server?style=flat-square&label=Release&color=126958)](https://github.com/RandyNorthrup/hydrogen-mcp-server/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/RandyNorthrup/hydrogen-mcp-server/total?style=flat-square&label=Downloads&color=34485A)](https://github.com/RandyNorthrup/hydrogen-mcp-server/releases)
+[![PyPI version](https://img.shields.io/pypi/v/hydrogen-mcp-server?style=flat-square&label=PyPI&color=126958)](https://pypi.org/project/hydrogen-mcp-server/)
+[![Downloads](https://img.shields.io/pypi/dm/hydrogen-mcp-server?style=flat-square&label=Downloads&color=34485A)](https://pypistats.org/packages/hydrogen-mcp-server)
 [![GitHub stars](https://img.shields.io/github/stars/RandyNorthrup/hydrogen-mcp-server?style=flat-square&label=Stars&color=B8860B)](https://github.com/RandyNorthrup/hydrogen-mcp-server/stargazers)
 [![Python 3.13–3.14](https://img.shields.io/badge/Python-3.13%E2%80%933.14-3670A0?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![FastMCP 4.2.6](https://img.shields.io/badge/FastMCP-4.2.6-126958?style=flat-square)](https://gofastmcp.com/)
 [![Hydrogen 1.2.7](https://img.shields.io/badge/Hydrogen-1.2.7-34485A?style=flat-square)](#platform-support)
-[![MIT license](https://img.shields.io/badge/License-MIT-316A50?style=flat-square)](LICENSE)
+[![MIT license](https://img.shields.io/badge/License-MIT-316A50?style=flat-square)](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/LICENSE)
 
 [Quick start](#quick-start) · [Add it to your agent](#add-it-to-your-agent) · [Tool overview](#tool-overview) · [First groove](#make-a-two-bar-groove) · [Configuration](#configuration)
 
@@ -23,7 +23,7 @@ This independent integration exposes **31 MCP tools** and maps **67 OSC action n
 2. Check that the server finds Hydrogen. The command prints the detected paths and exits with status 1 when the app or `h2cli` is missing.
 
    ```sh
-   uvx --from https://github.com/RandyNorthrup/hydrogen-mcp-server/releases/download/v0.3.0/hydrogen_mcp_server-0.3.0-py3-none-any.whl hydrogen-mcp --check
+   uvx hydrogen-mcp-server --check
    ```
 
 3. [Add the server to your agent](#add-it-to-your-agent), then ask it for a beat: *"Make a two-bar rock groove with the GM kit and render it to WAV."*
@@ -32,20 +32,18 @@ The server runs on your machine over stdio. It needs no account, API key, or net
 
 ## Add it to your agent
 
-Every MCP client starts the same command. `uvx` fetches the released wheel once and caches it.
+Every MCP client starts the same command. `uvx` fetches the package from PyPI once and caches it.
 
 ```sh
-uvx --from https://github.com/RandyNorthrup/hydrogen-mcp-server/releases/download/v0.3.0/hydrogen_mcp_server-0.3.0-py3-none-any.whl hydrogen-mcp
+uvx hydrogen-mcp-server
 ```
-
-The examples below use `WHEEL` for that wheel URL. Replace it with the full URL when you run them.
 
 | Agent | Setup |
 | --- | --- |
-| Claude Code | `claude mcp add --scope user hydrogen -- uvx --from WHEEL hydrogen-mcp` |
-| Codex CLI | `codex mcp add hydrogen -- uvx --from WHEEL hydrogen-mcp` |
-| Gemini CLI | `gemini mcp add --scope user hydrogen uvx -- --from WHEEL hydrogen-mcp` |
-| Grok CLI | `grok mcp add hydrogen uvx -- --from WHEEL hydrogen-mcp` |
+| Claude Code | `claude mcp add --scope user hydrogen -- uvx hydrogen-mcp-server` |
+| Codex CLI | `codex mcp add hydrogen -- uvx hydrogen-mcp-server` |
+| Gemini CLI | `gemini mcp add --scope user hydrogen uvx hydrogen-mcp-server` |
+| Grok CLI | `grok mcp add hydrogen uvx hydrogen-mcp-server` |
 | VS Code and GitHub Copilot | Add the `servers` entry below to `.vscode/mcp.json` |
 | Claude Desktop, Cursor, and other clients | Add the `mcpServers` entry below to the client's MCP settings file |
 
@@ -56,11 +54,7 @@ Clients with an `mcpServers` block share one format. Claude Desktop opens its fi
   "mcpServers": {
     "hydrogen": {
       "command": "uvx",
-      "args": [
-        "--from",
-        "https://github.com/RandyNorthrup/hydrogen-mcp-server/releases/download/v0.3.0/hydrogen_mcp_server-0.3.0-py3-none-any.whl",
-        "hydrogen-mcp"
-      ]
+      "args": ["hydrogen-mcp-server"]
     }
   }
 }
@@ -74,17 +68,13 @@ VS Code names the block `servers` and states the transport.
     "hydrogen": {
       "type": "stdio",
       "command": "uvx",
-      "args": [
-        "--from",
-        "https://github.com/RandyNorthrup/hydrogen-mcp-server/releases/download/v0.3.0/hydrogen_mcp_server-0.3.0-py3-none-any.whl",
-        "hydrogen-mcp"
-      ]
+      "args": ["hydrogen-mcp-server"]
     }
   }
 }
 ```
 
-A wheel install keeps your songs and renders in `~/Hydrogen Projects`. Add an `env` block to change that folder or any other [setting](#configuration). To upgrade, replace both version numbers in the URL with the [latest release](https://github.com/RandyNorthrup/hydrogen-mcp-server/releases/latest). To follow unreleased work, use `git+https://github.com/RandyNorthrup/hydrogen-mcp-server` after `--from`.
+An installed package keeps your songs and renders in `~/Hydrogen Projects`. Add an `env` block to change that folder or any other [setting](#configuration). `uvx` keeps the version it fetched first: run `uvx hydrogen-mcp-server@latest` once to upgrade, or pin a version with `uvx hydrogen-mcp-server@0.3.1`. Each [GitHub release](https://github.com/RandyNorthrup/hydrogen-mcp-server/releases) carries the same wheel with its checksums. To follow unreleased work, use `uvx --from git+https://github.com/RandyNorthrup/hydrogen-mcp-server hydrogen-mcp`.
 
 ### Run from a checkout
 
@@ -177,7 +167,7 @@ Send `{ "source": { "path": "Grooves/first-beat.wav" } }` to `hydrogen_read_audi
 
 ## Configuration
 
-Set these variables in your MCP client's `env` block. From a checkout, you can also copy [`.env.example`](.env.example) to `.env` and run `uv run --env-file .env hydrogen-mcp`. Reconnect the client after changing settings. Run `hydrogen-mcp --check` to see the values in effect.
+Set these variables in your MCP client's `env` block. From a checkout, you can also copy [`.env.example`](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/.env.example) to `.env` and run `uv run --env-file .env hydrogen-mcp`. Reconnect the client after changing settings. Run `hydrogen-mcp --check` to see the values in effect.
 
 | Environment variable | Windows default | macOS default | Linux default |
 | --- | --- | --- | --- |
@@ -188,7 +178,7 @@ Set these variables in your MCP client's `env` block. From a checkout, you can a
 | `HYDROGEN_USER_DATA` | `~/.hydrogen/data` | `~/Library/Application Support/Hydrogen/data` | `~/.hydrogen/data` |
 | `HYDROGEN_CONFIG` | `~/.hydrogen/hydrogen.conf` | `~/Library/Application Support/Hydrogen/hydrogen.conf` | `~/.hydrogen/hydrogen.conf` |
 | `HYDROGEN_OSC_PORT` | `9000` | `9000` | `9000` |
-| `HYDROGEN_PROJECT_DIR` | `~/Hydrogen Projects` for a wheel install, or `projects` inside a checkout | Same | Same |
+| `HYDROGEN_PROJECT_DIR` | `~/Hydrogen Projects` for an installed package, or `projects` inside a checkout | Same | Same |
 
 The MCP server sends OSC over loopback. Hydrogen controls its own listener, so check its firewall access before using OSC on an untrusted network. Hydrogen resolves the asset references inside songs and kits used for native rendering.
 
@@ -231,6 +221,6 @@ $env:HYDROGEN_NATIVE_TESTS = '1'
 uv run --locked pytest -q
 ```
 
-A release is cut by pushing a `v` tag that matches the package version. The release workflow tests the tag, builds the wheel and source archive, and attaches them with checksums to the GitHub release.
+A release is cut by pushing a `v` tag that matches the package version. The release workflow tests the tag, builds the wheel and source archive, attaches them with checksums to the GitHub release, and publishes the same files to PyPI through trusted publishing.
 
-[Changelog](CHANGELOG.md) · [Verification notes](PLAN.md) · [MIT license](LICENSE)
+[Changelog](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/CHANGELOG.md) · [Verification notes](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/PLAN.md) · [MIT license](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/LICENSE)

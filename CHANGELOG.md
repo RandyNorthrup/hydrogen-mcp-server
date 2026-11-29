@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — 2026-11-29
+
+- Publish to PyPI, so every agent starts the server with `uvx hydrogen-mcp-server`.
+- Add the `hydrogen-mcp-server` command next to `hydrogen-mcp`.
+- Use full links in the README so it reads correctly on PyPI.
+
 ## 0.3.0 — 2026-11-29
 
 ### Added

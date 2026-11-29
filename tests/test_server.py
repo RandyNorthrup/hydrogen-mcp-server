@@ -1425,12 +1425,13 @@ def test_published_documents_match_the_server(settings: Settings) -> None:
     assert counts is not None
     assert (int(counts[1]), int(counts[2])) == (len(tools), len(actions))
     assert set(re.findall(r"`(hydrogen_[a-z_]+)`", readme)) == tools
-    wheels = set(
-        re.findall(
-            r"releases/download/v([0-9.]+)/hydrogen_mcp_server-([0-9.]+)-py3", readme
-        )
-    )
-    assert wheels == {(released, released)}
+    # Every agent starts the package by its PyPI name, and any pinned version is current.
+    assert "uvx hydrogen-mcp-server\n" in readme
+    assert set(re.findall(r"hydrogen-mcp-server@([0-9][0-9.]*)", readme)) <= {released}
+    scripts = {entry.name for entry in metadata.entry_points(group="console_scripts")}
+    assert {"hydrogen-mcp", "hydrogen-mcp-server"} <= scripts
+    # PyPI shows the README outside the repository, where relative links lead nowhere.
+    assert not re.findall(r"\]\((?!https://|#)[^)]*\)", readme)
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     assert f"## {released} " in changelog
     assert "## Unreleased" not in changelog
