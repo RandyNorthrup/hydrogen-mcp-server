@@ -377,7 +377,7 @@ def create_server(settings: Settings) -> FastMCP:
         wait_seconds: Annotated[float, Field(ge=0, le=60)] = 15,
         enable_osc: bool = True,
     ) -> Fields:
-        """Open a new desktop Hydrogen process with an optional song or script-free playlist, then wait up to wait_seconds until it answers over OSC and its interface has loaded. When the saved preferences have OSC support or OSC feedback off, enable_osc starts this instance from a copy of the preferences with both on. The copy lives in the projects folder, and the preferences file itself stays unchanged."""
+        """Open a new desktop Hydrogen process with an optional song or script-free playlist, then wait up to wait_seconds until it answers over OSC and its interface has loaded. Fails when a Hydrogen instance already answers on the OSC port. When the saved preferences have OSC support or OSC feedback off, enable_osc starts this instance from a copy of the preferences with both on. The copy lives in the projects folder, and the preferences file itself stays unchanged."""
         if song is not None and playlist is not None:
             raise ValueError("Choose one startup file.")
         song_path = input_file(settings, song, SONG) if song is not None else None
@@ -397,6 +397,13 @@ def create_server(settings: Settings) -> FastMCP:
                     "Launch requires a playlist with all scripts disabled."
                 )
         native.application(settings)
+        # A second instance could not bind the port, and OSC would keep reaching the first.
+        live.close()
+        if live.observe()["last_feedback_received_at"] is not None:
+            raise ValueError(
+                f"A Hydrogen instance already answers on OSC port {settings.port}. "
+                "Control it with the live tools, or close it first with the QUIT action."
+            )
         saved = _saved_config(settings)
         answers = (
             saved.get("saved_osc_enabled") == "true"

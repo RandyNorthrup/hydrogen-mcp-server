@@ -241,6 +241,8 @@ def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
             started.append(launched["launcher_pid"])
             assert launched["osc_ready"] is True, sorted(launched.items())
             assert launched["interface_ready"] is True, sorted(launched.items())
+            with pytest.raises(ToolError, match="already answers on OSC port"):
+                await call(client, "hydrogen_launch", wait_seconds=0)
 
             groove = {"path": "groove.h2song"}
             await call(client, "hydrogen_open_song", source=groove)
