@@ -24,7 +24,7 @@ Provide a local Model Context Protocol server for the Hydrogen 1.2.7 drum machin
 | Hydrogen means the drum machine | Assumed | Hydrogen 1.2.7 is installed and has a local user profile. |
 | Local, single-user installation and stdio | Assumed | Matches the existing setup and keeps control on the same machine. |
 | File access uses project, user-library and factory-library roots | Assumed | Project output is configurable. Factory files are available as templates. |
-| Public distribution | Confirmed | The source is on GitHub under the MIT License. Tagged releases carry a wheel that `uvx` installs. |
+| Public distribution | Confirmed | The source is on GitHub under the MIT License. Tagged releases publish to PyPI through trusted publishing, so `uvx hydrogen-mcp-server` installs and starts the server. The GitHub release carries the same files. |
 | Server hosting, signing, telemetry and shared accounts | N/A | An MCP client launches the server locally and supplies the user interface. |
 | Windows, Linux and macOS | Confirmed | CI runs the native suite against the official Hydrogen 1.2.7 packages on Linux and macOS. The Windows suite runs on the owner's machine. The official macOS app is built without OSC and without `h2cli`, so live control and the tools that render or validate need a Hydrogen build that includes them. |
 | GUI-only automation | Implemented on Windows | The server targets Hydrogen windows by process ownership and exposes capture, pointer and keyboard input. |

@@ -763,7 +763,6 @@ mcp = create_server(Settings.from_env())
 def main() -> None:
     """Launch the local MCP stdio transport, or report the installation with --check."""
     parser = argparse.ArgumentParser(
-        prog="hydrogen-mcp",
         description="Local MCP server for the Hydrogen drum machine. Runs over stdio.",
     )
     parser.add_argument("--version", action="version", version=f"{PACKAGE} {VERSION}")

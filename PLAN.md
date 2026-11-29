@@ -116,6 +116,6 @@ Findings of the first review that the Hydrogen source contradicts were not chang
 
 ## Public repository
 
-The public source is licensed under MIT. The `Checks` workflow runs the quality gates on Windows, the protocol tests on three platforms and the native suite on Linux and macOS. Pushing a `v` tag that matches the package version runs the `Release` workflow, which tests, builds the wheel and source archive, and attaches them with checksums to the GitHub release. The native Windows suite runs on the owner's machine because it needs an interactive desktop.
+The public source is licensed under MIT. The `Checks` workflow runs the quality gates on Windows, the protocol tests on three platforms and the native suite on Linux and macOS. Pushing a `v` tag that matches the package version runs the `Release` workflow, which tests, builds the wheel and source archive, attaches them with checksums to the GitHub release, and publishes the same files to PyPI. PyPI trusts the `release.yml` workflow in the `pypi` environment of this repository, so no upload token exists. The native Windows suite runs on the owner's machine because it needs an interactive desktop.
 
 [Banner and social preview](docs/assets/hydrogen-banner.jpg) use original artwork generated with ImageGen. The prompt called for a wide editorial product photograph of an unbranded charcoal step sequencer with mint and amber pads on a dark evergreen surface, with “Hydrogen MCP Server” and “DRUM MACHINE AUTOMATION” on the left. The exported JPEG is 1280 × 640.
