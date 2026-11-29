@@ -199,7 +199,7 @@ export HYDROGEN_INSTALL_DIR="$PWD/squashfs-root"
 
 ## Verification
 
-CI runs formatting, lint, types, protocol tests, security and dependency checks, and a wheel build on Windows. It runs the protocol tests on Linux and macOS with Python 3.13 and 3.14. It also installs the official Hydrogen 1.2.7 packages on Linux and macOS and runs the native suite there. That suite verifies live OSC, app launch, song and kit operations, MIDI round trips, rendering in every format, and stem isolation against Hydrogen itself. On Windows it runs locally and also covers desktop capture and input.
+CI runs formatting, lint, types, protocol tests, security and dependency checks, workflow audits, and a wheel build on Windows. CodeQL scans the Python code and the workflows for security and quality problems, and pull requests get a dependency review. It runs the protocol tests on Linux and macOS with Python 3.13 and 3.14. It also installs the official Hydrogen 1.2.7 packages on Linux and macOS and runs the native suite there. That suite verifies live OSC, app launch, song and kit operations, MIDI round trips, rendering in every format, and stem isolation against Hydrogen itself. On Windows it runs locally and also covers desktop capture and input.
 
 ```powershell
 uv sync --locked
@@ -223,4 +223,4 @@ uv run --locked pytest -q
 
 A release is cut by pushing a `v` tag that matches the package version. The release workflow tests the tag, builds the wheel and source archive, attaches them with checksums to the GitHub release, and publishes the same files to PyPI through trusted publishing.
 
-[Changelog](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/CHANGELOG.md) · [Verification notes](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/PLAN.md) · [MIT license](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/LICENSE)
+[Changelog](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/CHANGELOG.md) · [Verification notes](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/PLAN.md) · [Security policy](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/SECURITY.md) · [MIT license](https://github.com/RandyNorthrup/hydrogen-mcp-server/blob/main/LICENSE)
