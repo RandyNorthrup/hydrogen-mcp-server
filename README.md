@@ -74,7 +74,7 @@ VS Code names the block `servers` and states the transport.
 }
 ```
 
-An installed package keeps your songs and renders in `~/Hydrogen Projects`. Add an `env` block to change that folder or any other [setting](#configuration). `uvx` keeps the version it fetched first: run `uvx hydrogen-mcp-server@latest` once to upgrade, or pin a version with `uvx hydrogen-mcp-server@0.3.1`. Each [GitHub release](https://github.com/RandyNorthrup/hydrogen-mcp-server/releases) carries the same wheel with its checksums. To follow unreleased work, use `uvx --from git+https://github.com/RandyNorthrup/hydrogen-mcp-server hydrogen-mcp`.
+An installed package keeps your songs and renders in `~/Hydrogen Projects`. Add an `env` block to change that folder or any other [setting](#configuration). `uvx` keeps the version it fetched first: run `uvx hydrogen-mcp-server@latest` once to upgrade, or pin a version with `uvx hydrogen-mcp-server@0.3.2`. Each [GitHub release](https://github.com/RandyNorthrup/hydrogen-mcp-server/releases) carries the same wheel with its checksums. To follow unreleased work, use `uvx --from git+https://github.com/RandyNorthrup/hydrogen-mcp-server hydrogen-mcp`.
 
 ### Run from a checkout
 

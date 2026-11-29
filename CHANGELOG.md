@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2 — 2026-11-29
+
+- Claim an output name with owner-only permissions on file systems without hard links. CodeQL flagged the earlier mode.
+- Add CodeQL, Dependabot, dependency review, workflow audits, and a security policy to the repository.
+
 ## 0.3.1 — 2026-11-29
 
 - Publish to PyPI, so every agent starts the server with `uvx hydrogen-mcp-server`.
