@@ -109,7 +109,10 @@ jobs:
         run: |
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=silence
-          xvfb-run --auto-servernum uv run --locked pytest -q -rs tests/test_native.py
+          xvfb-run --auto-servernum uv run --locked pytest -q -rs --basetemp "$RUNNER_TEMP/pytest" tests/test_native.py
+      - name: Show the Hydrogen log after a failure
+        if: failure()
+        run: tail -n 120 "$HOME/.hydrogen/hydrogen.log"
 
   native-macos:
     name: Hydrogen 1.2.7 on macOS
@@ -137,7 +140,12 @@ jobs:
           file /Applications/Hydrogen.app/Contents/MacOS/hydrogen
       - name: Install locked dependencies
         run: uv sync --locked
+      - name: Check the detected installation
+        run: uv run --locked python -c "import subprocess, sys; from hydrogen_mcp.files import Settings; app = Settings.from_env().app; print(app); done = subprocess.run([app, '--version'], capture_output=True, text=True, timeout=120); print(done.returncode, done.stdout[-2000:], done.stderr[-2000:]); sys.exit(done.returncode)"
       - name: Run the native suite
         env:
           HYDROGEN_NATIVE_TESTS: "1"
         run: uv run --locked pytest -q -rs tests/test_native.py
+      - name: Show the Hydrogen log after a failure
+        if: failure()
+        run: tail -n 120 "$HOME/Library/Application Support/Hydrogen/hydrogen.log"

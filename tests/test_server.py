@@ -1183,9 +1183,11 @@ def test_command_line_reports_version_and_missing_hydrogen(tmp_path: Path) -> No
 
 
 def test_desktop_module_imports_without_windows() -> None:
-    # Linux and macOS import the module for its command models. Python 3.13 evaluates annotations eagerly.
+    # Linux and macOS import the module for its command models, and Python 3.13
+    # evaluates annotations eagerly. Windows hides its own libraries for the same check.
     probe = (
-        "import sys; sys.platform = 'linux'; import hydrogen_mcp.desktop as desktop; "
+        "import sys; sys.platform = 'linux' if sys.platform == 'win32' else sys.platform; "
+        "import hydrogen_mcp.desktop as desktop; "
         "print(desktop.Pointer(action='click', x=1, y=2).action)"
     )
     result = subprocess.run(  # noqa: S603

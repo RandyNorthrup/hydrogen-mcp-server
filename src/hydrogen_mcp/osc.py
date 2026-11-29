@@ -14,8 +14,6 @@ PREFIX = "/Hydrogen/"
 OSC_ALIGNMENT = 4
 FEEDBACK_SECONDS = 0.2
 READY_POLL_SECONDS = 0.25
-WAVE_GAP_SECONDS = 0.3
-SETTLE_SECONDS = 1.0
 FEEDBACK_PACKET_LIMIT = 8000
 FEEDBACK_NAME = re.compile(
     r"(?:MASTER_VOLUME_ABSOLUTE|TOGGLE_METRONOME|MUTE_TOGGLE|(?:STRIP_VOLUME_ABSOLUTE|PAN_ABSOLUTE(?:_SYM)?|STRIP_MUTE_TOGGLE|STRIP_SOLO_TOGGLE)/[1-9][0-9]{0,3})"
@@ -244,8 +242,6 @@ class LiveOsc:
         self._socket: socket.socket | None = None
         self._values: dict[str, float] = {}
         self._received_at: str | None = None
-        self._packets = 0
-        self._last_packet: float | None = None
         self._lock = Lock()
 
     def _client(self) -> socket.socket:
@@ -290,42 +286,20 @@ class LiveOsc:
                     name, value = state
                     self._values[name] = value
                     self._received_at = datetime.now(UTC).isoformat()
-                    self._packets += 1
-                    self._last_packet = monotonic()
             return {
                 "port": self.port,
                 "last_feedback_received_at": self._received_at,
                 "observed": dict(self._values),
             }
 
-    def wait_for_startup(self, seconds: float) -> tuple[bool, bool]:
-        """Wait for a starting Hydrogen: whether it answered, and whether it settled.
-
-        Hydrogen broadcasts its mixer state when the song loads, and again while it
-        builds the mixer window. That second wave followed by a quiet second marks
-        an interface that has finished loading.
-        """
+    def wait_for_feedback(self, seconds: float) -> bool:
+        """Poll until Hydrogen sends mixer feedback or the time runs out."""
         deadline = monotonic() + seconds
-        first_wave: int | None = None
-        while True:
-            self.observe()
-            now = monotonic()
-            with self._lock:
-                packets, last = self._packets, self._last_packet
-            if last is not None:
-                quiet = now - last
-                if first_wave is None and quiet >= WAVE_GAP_SECONDS:
-                    first_wave = packets
-                if (
-                    first_wave is not None
-                    and packets > first_wave
-                    and quiet >= SETTLE_SECONDS
-                ):
-                    return True, True
-            if now >= deadline:
-                return last is not None, False
-            if last is None:
-                sleep(READY_POLL_SECONDS)
+        while self.observe()["last_feedback_received_at"] is None:
+            if monotonic() >= deadline:
+                return False
+            sleep(READY_POLL_SECONDS)
+        return True
 
     def close(self) -> None:
         with self._lock:
@@ -334,5 +308,3 @@ class LiveOsc:
                 self._socket = None
                 self._values.clear()
                 self._received_at = None
-                self._packets = 0
-                self._last_packet = None

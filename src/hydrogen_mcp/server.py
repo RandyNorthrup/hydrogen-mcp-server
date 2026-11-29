@@ -105,6 +105,7 @@ INSTRUCTIONS = (
     "hydrogen_open_song with the result."
 )
 SESSION_FOLDER = ".hydrogen-mcp"
+INTERFACE_SETTLE_SECONDS = 0.25
 DEFAULT_PREFERENCES = "hydrogen.default.conf"
 EXTENSIONS: dict[Kind, tuple[str, ...]] = {
     "songs": SONG,
@@ -137,6 +138,15 @@ def _saved_config(settings: Settings) -> Fields:
     ):
         report[key] = osc.findtext(f"{{*}}{tag}") if osc is not None else None
     return report
+
+
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    """Identify one written version of a file, or None while it does not exist."""
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_mtime_ns, status.st_size
 
 
 def _osc_hint(settings: Settings, saved: Fields) -> str:
@@ -387,11 +397,6 @@ def create_server(settings: Settings) -> FastMCP:
                     "Launch requires a playlist with all scripts disabled."
                 )
         native.application(settings)
-        earlier: frozenset[int] = frozenset()
-        if sys.platform == "win32":
-            earlier = frozenset(
-                int(str(item["window"])) for item in desktop.list_windows(settings.app)
-            )
         saved = _saved_config(settings)
         answers = (
             saved.get("saved_osc_enabled") == "true"
@@ -402,20 +407,20 @@ def create_server(settings: Settings) -> FastMCP:
             session = _session_preferences(settings)
             if session is not None:
                 preferences, answers = session, True
+        written = _file_stamp(preferences)
         pid = native.launch(settings, song_path, playlist_path, preferences)
         # Drop feedback from an earlier instance. Readiness must come from this one.
         live.close()
         started = monotonic()
+        ready = answers and live.wait_for_feedback(wait_seconds)
         # OSC answers a few seconds before the interface accepts actions such as QUIT.
-        ready, loaded = (
-            live.wait_for_startup(wait_seconds) if answers else (False, False)
-        )
-        if sys.platform == "win32":
-            # Windows can check the main window itself.
-            while not (loaded := desktop.main_window_ready(settings.app, earlier)):
-                if monotonic() - started >= wait_seconds:
-                    break
-                sleep(SAVE_POLL_SECONDS)
+        # Hydrogen saves its preferences as the last step before its interface is ready.
+        while not (loaded := _file_stamp(preferences) != written):
+            if monotonic() - started >= wait_seconds:
+                break
+            sleep(SAVE_POLL_SECONDS)
+        if loaded:
+            sleep(INTERFACE_SETTLE_SECONDS)
         result: Fields = {
             "launcher_pid": pid,
             "requested_osc_port": settings.port,

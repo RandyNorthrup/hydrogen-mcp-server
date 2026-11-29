@@ -11,6 +11,7 @@ import subprocess
 import sys
 import wave
 from array import array
+from contextlib import suppress
 from math import pi, sin
 from pathlib import Path
 from time import monotonic, sleep
@@ -124,10 +125,10 @@ def stop(pid: int) -> None:
             check=False,
         )
     else:
-        try:
-            os.killpg(pid, signal.SIGKILL)  # The launcher leads its own session.
-        except ProcessLookupError:
-            return
+        # The launcher leads its own session. macOS refuses to signal a group
+        # whose leader already ended.
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)
         exited(pid, 10)
 
 
@@ -155,7 +156,7 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
     untouched = silent.config.read_bytes()
     started: list[int] = []
 
-    async def launch(settings: Settings, **options: object) -> Content:
+    async def launch_then_quit(settings: Settings, **options: object) -> Content:
         async with Client(create_server(settings)) as client:
             result = await call(
                 client,
@@ -165,35 +166,25 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
                 **options,
             )
             started.append(result["launcher_pid"])
-            if sys.platform == "win32":
-                windows = await call(client, "hydrogen_desktop_windows")
-                result["loaded_instances"] = len(
-                    {
-                        item["pid"]
-                        for item in windows["result"]
-                        if item["title"].startswith("Hydrogen ")
-                    }
-                )
             status = await call(client, "hydrogen_status")
             result["observed"] = status["osc"]["observed"]
+            # Hydrogen drops a QUIT that arrives before its interface is ready.
+            await call(client, "hydrogen_live", action="QUIT")
             return result
-
-    async def quit_app(settings: Settings) -> None:
-        async with Client(create_server(settings)) as client:
-            await client.call_tool("hydrogen_live", {"action": "QUIT"})
 
     try:
         begun = monotonic()
-        enabled = asyncio.run(launch(live))
-        assert enabled["osc_ready"] is True
+        enabled = asyncio.run(launch_then_quit(live))
+        assert enabled["osc_ready"] is True, enabled
         assert enabled["interface_ready"] is True
         assert enabled["session_preferences"] is False
         assert enabled["preferences_file"] == str(live.config)
         assert "MASTER_VOLUME_ABSOLUTE" in enabled["observed"]
         assert 0 < enabled["waited_seconds"] <= monotonic() - begun
+        assert exited(started[0], 20), "Hydrogen ignored the OSC QUIT action."
         # These preferences have OSC off: the launch enables it in a copy.
-        session = asyncio.run(launch(silent))
-        assert session["osc_ready"] is True
+        session = asyncio.run(launch_then_quit(silent))
+        assert session["osc_ready"] is True, session
         assert session["interface_ready"] is True
         assert session["session_preferences"] is True
         assert Path(session["preferences_file"]).parent == (
@@ -201,21 +192,15 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
         )
         assert "MASTER_VOLUME_ABSOLUTE" in session["observed"]
         assert silent.config.read_bytes() == untouched
-        asyncio.run(quit_app(silent))
         assert exited(started[1], 20), "The session instance ignored OSC QUIT."
-        # The first instance is still open. Readiness must describe each new one.
-        disabled = asyncio.run(launch(silent, enable_osc=False))
+        # Without the copy, Hydrogen starts with OSC off and says why.
+        disabled = asyncio.run(launch_then_quit(silent, enable_osc=False))
         assert disabled["osc_ready"] is False
+        assert disabled["interface_ready"] is True
         assert disabled["session_preferences"] is False
         assert "enable_osc" in disabled["osc_hint"]
         assert disabled["observed"] == {}
-        if sys.platform == "win32":
-            assert enabled["loaded_instances"] == 1
-            assert disabled["interface_ready"] is True
-            assert disabled["loaded_instances"] == 2
-        asyncio.run(quit_app(live))
-        assert exited(started[0], 20), "Hydrogen ignored the OSC QUIT action."
-        assert not exited(started[2], 0)
+        assert not exited(started[2], 2)
     finally:
         for pid in started:
             stop(pid)
@@ -223,9 +208,9 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
 
 def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
     settings = disposable_profile(tmp_path)
-    factory = settings.roots["factory"]
+    started: list[int] = []
 
-    async def user_flow(gui_pid: int) -> None:
+    async def user_flow() -> None:
         async with Client(create_server(settings)) as client:
             await call(
                 client,
@@ -247,15 +232,15 @@ def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
                     "arrangement": [["Beat"], ["Beat"]],
                 },
             )
-            deadline = monotonic() + STARTUP_SECONDS
-            while True:
-                status = await call(client, "hydrogen_status")
-                if status["osc"]["last_feedback_received_at"]:
-                    break
-                assert "hint" in status["osc"]
-                if monotonic() >= deadline:
-                    pytest.fail("No OSC feedback from the Hydrogen test instance.")
-                await asyncio.sleep(0.15)
+            launched = await call(
+                client,
+                "hydrogen_launch",
+                song={"scope": "factory", "path": DEMO},
+                wait_seconds=STARTUP_SECONDS,
+            )
+            started.append(launched["launcher_pid"])
+            assert launched["osc_ready"] is True, launched
+            assert launched["interface_ready"] is True, launched
 
             groove = {"path": "groove.h2song"}
             await call(client, "hydrogen_open_song", source=groove)
@@ -264,6 +249,7 @@ def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
                 client, "hydrogen_live", action="MASTER_VOLUME_ABSOLUTE", values=[0.625]
             )
             status = await call(client, "hydrogen_status")
+            assert "hint" not in status["osc"]
             assert status["osc"]["observed"]["MASTER_VOLUME_ABSOLUTE"] == pytest.approx(
                 0.625
             )
@@ -277,6 +263,7 @@ def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
                 source={"path": "live-snapshot.h2song"},
                 pattern="Beat",
             )
+            assert mix["name"] == "Native test groove"
             assert mix["bpm"] == "104"
             assert mix["selected_pattern"]["note_count"] == 2
             # Hydrogen saves pan as a left and right pair. The GM demo pans the stick left.
@@ -309,22 +296,12 @@ def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
             assert imported["selected_pattern"]["note_count"] == 1
             if sys.platform != "win32":
                 return
-            # OSC answers before the main window exists.
-            deadline = monotonic() + STARTUP_SECONDS
-            main: Content | None = None
-            while main is None:
-                windows = await call(client, "hydrogen_desktop_windows")
-                main = next(
-                    (
-                        item
-                        for item in windows["result"]
-                        if item["pid"] == gui_pid
-                        and item["title"].startswith("Hydrogen ")
-                    ),
-                    None,
-                )
-                assert monotonic() < deadline, "Hydrogen opened no main window."
-                await asyncio.sleep(0.1)
+            windows = await call(client, "hydrogen_desktop_windows")
+            main = next(
+                item
+                for item in windows["result"]
+                if "Native test groove" in item["title"]
+            )
             window = main["window"]
             image = await client.call_tool("hydrogen_desktop_image", {"window": window})
             assert image.content[0].type == "image"
@@ -344,7 +321,8 @@ def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
             for _ in range(40):
                 windows = await call(client, "hydrogen_desktop_windows")
                 if any(
-                    item["pid"] == gui_pid and "preferences" in item["title"].lower()
+                    item["pid"] == main["pid"]
+                    and "preferences" in item["title"].lower()
                     for item in windows["result"]
                 ):
                     break
@@ -354,43 +332,11 @@ def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
                     "Hydrogen did not open Preferences from the desktop shortcut."
                 )
 
-    executable = shutil.which(settings.app)
-    assert executable is not None
-    command = [
-        executable,
-        "--child",
-        "--nosplash",
-        "--config",
-        str(settings.config),
-        "--data",
-        str(factory),
-        "--user-data",
-        str(settings.roots["user"]),
-        "--osc-port",
-        str(settings.port),
-        "--driver",
-        "PortAudio" if sys.platform == "win32" else "auto",
-        "--verbose",
-        "Info",
-        "--log-file",
-        str(tmp_path / "app.log"),
-        "--song",
-        str(factory / DEMO),
-    ]
-    with subprocess.Popen(  # noqa: S603
-        command,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ) as gui:
-        try:
-            asyncio.run(user_flow(gui.pid))
-        finally:
-            if gui.poll() is None:
-                gui.terminate()
-            try:
-                gui.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                gui.kill()
+    try:
+        asyncio.run(user_flow())
+    finally:
+        for pid in started:
+            stop(pid)
 
 
 @needs_cli

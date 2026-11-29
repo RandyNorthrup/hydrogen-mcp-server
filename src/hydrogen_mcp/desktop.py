@@ -226,23 +226,6 @@ def list_windows(executable: str) -> list[dict[str, object]]:
         return windows
 
 
-def main_window_ready(executable: str, earlier: frozenset[int]) -> bool:
-    """Report whether a newly started Hydrogen finished loading its main window.
-
-    Hydrogen 1.2 titles its splash screen "Hydrogen" and its main window
-    "Hydrogen <version> - <song>". The splash closes when loading is complete.
-    Windows listed in earlier belong to instances that were already open.
-    """
-    titles = [
-        str(item["title"])
-        for item in list_windows(executable)
-        if item["window"] not in earlier
-    ]
-    return "Hydrogen" not in titles and any(
-        title.startswith("Hydrogen ") for title in titles
-    )
-
-
 def capture(executable: str, window: int) -> bytes:
     with _dpi_context() as user32:
         width, height = _validate_window(executable, window)
