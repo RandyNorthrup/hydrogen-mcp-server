@@ -22,6 +22,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from hydrogen_mcp.files import Settings
+from hydrogen_mcp.native import osc_support
 from hydrogen_mcp.server import create_server
 
 pytestmark = pytest.mark.skipif(
@@ -32,6 +33,11 @@ INSTALLED = Settings.from_env()
 needs_cli = pytest.mark.skipif(
     shutil.which(INSTALLED.cli) is None,
     reason="This Hydrogen installation has no h2cli. The official macOS app ships without it.",
+)
+HAS_OSC = osc_support(INSTALLED.app) is not False
+needs_osc = pytest.mark.skipif(
+    not HAS_OSC,
+    reason="This Hydrogen build has no OSC support. The official macOS app is built without it.",
 )
 STARTUP_SECONDS = 60
 DEMO = "demo_songs/GM_kit_demo1.h2song"
@@ -172,6 +178,20 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
             await call(client, "hydrogen_live", action="QUIT")
             return result
 
+    if not HAS_OSC:
+        # A build without OSC still starts, loads its interface and says why it is silent.
+        try:
+            loaded = asyncio.run(launch_then_quit(live))
+            assert loaded["interface_ready"] is True, sorted(loaded.items())
+            assert loaded["osc_ready"] is False
+            assert loaded["session_preferences"] is False
+            assert "no OSC support" in loaded["osc_hint"]
+            assert loaded["observed"] == {}
+            assert not exited(started[0], 2)
+        finally:
+            for pid in started:
+                stop(pid)
+        return
     try:
         begun = monotonic()
         enabled = asyncio.run(launch_then_quit(live))
@@ -198,7 +218,7 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
         assert disabled["osc_ready"] is False
         assert disabled["interface_ready"] is True
         assert disabled["session_preferences"] is False
-        assert "enable_osc" in disabled["osc_hint"]
+        assert "OSC support is off" in disabled["osc_hint"]
         assert disabled["observed"] == {}
         assert not exited(started[2], 2)
     finally:
@@ -206,6 +226,7 @@ def test_native_launch_waits_for_osc_and_the_interface(tmp_path: Path) -> None:
             stop(pid)
 
 
+@needs_osc
 def test_native_live_osc_save_patterns_and_desktop(tmp_path: Path) -> None:
     settings = disposable_profile(tmp_path)
     started: list[int] = []

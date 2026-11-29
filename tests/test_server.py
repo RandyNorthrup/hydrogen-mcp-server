@@ -31,7 +31,7 @@ from hydrogen_mcp.files import (
     read_xml,
     write_bytes,
 )
-from hydrogen_mcp.native import unpack_kit
+from hydrogen_mcp.native import osc_support, unpack_kit
 from hydrogen_mcp.osc import LiveOsc
 from hydrogen_mcp.server import create_server
 
@@ -716,6 +716,7 @@ def test_status_explains_missing_osc_feedback(settings: Settings) -> None:
         assert "restart it" in await hint(client)
         settings.config.write_text("<hydrogen_preferences><broken>", encoding="utf-8")
         status = await call(client, "hydrogen_status")
+        assert status["osc_supported"] is None
         assert status["preferences_found"] is True
         assert "preferences_error" in status
         assert "saved_osc_enabled" not in status
@@ -801,6 +802,45 @@ def test_sample_instruments_get_distinct_notes_and_kits_need_their_samples(
 
     session(settings, flow)
     assert not list((projects / "drumkits").glob("*"))
+
+
+def fake_application(folder: Path, name: str, *, knows_osc: bool) -> str:
+    """A stand-in for Hydrogen that accepts or rejects --osc-port the way a real build does."""
+    if os.name == "nt":
+        path = folder / f"{name}.cmd"
+        refuse = 'echo %* | findstr /C:"--osc-port" >nul && exit /b 1\r\n'
+        path.write_text(
+            "@echo off\r\n" + ("" if knows_osc else refuse) + "exit /b 0\r\n",
+            encoding="ascii",
+        )
+    else:
+        path = folder / name
+        refuse = 'case "$*" in *--osc-port*) exit 1;; esac\n'
+        path.write_text(
+            "#!/bin/sh\n" + ("" if knows_osc else refuse) + "exit 0\n", encoding="ascii"
+        )
+        path.chmod(0o755)
+    return str(path)
+
+
+def test_osc_support_is_read_from_the_application(
+    settings: Settings, tmp_path: Path
+) -> None:
+    with_osc = fake_application(tmp_path, "with-osc", knows_osc=True)
+    without_osc = fake_application(tmp_path, "without-osc", knows_osc=False)
+    assert osc_support(with_osc) is True
+    assert osc_support(without_osc) is False
+    assert osc_support(str(tmp_path / "missing-hydrogen")) is None
+    built_without = Settings(
+        settings.roots, settings.config, without_osc, settings.cli, settings.port
+    )
+
+    async def flow(client: Client[Any]) -> None:
+        status = await call(client, "hydrogen_status")
+        assert status["osc_supported"] is False
+        assert "no OSC support" in status["osc"]["hint"]
+
+    session(built_without, flow)
 
 
 def midi_track(*events: bytes) -> bytes:

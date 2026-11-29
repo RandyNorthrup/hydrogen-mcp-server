@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from threading import BoundedSemaphore
 
@@ -20,6 +21,7 @@ from .files import Settings, path_parts, publish, read_xml, write_xml
 from .project import isolate_instrument, preserve_assets
 
 CLI_TIMEOUT = 120
+PROBE_TIMEOUT = 30
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 10_000
 _JOBS = BoundedSemaphore(2)
@@ -391,15 +393,45 @@ def application(settings: Settings) -> str:
     return executable
 
 
+@cache
+def osc_support(app: str) -> bool | None:
+    """Ask a Hydrogen application whether it was built with OSC. None means unknown.
+
+    Hydrogen knows the --osc-port option only when OSC is compiled in, and it exits
+    with status 1 for an unknown option. The official macOS app is built without OSC.
+    """
+    executable = shutil.which(app)
+    if executable is None:
+        return None
+
+    def status(*options: str) -> int | None:
+        try:
+            # The configured Hydrogen executable runs directly with fixed options.
+            return subprocess.run(  # noqa: S603  # nosec B603
+                [executable, *options, "--version"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={**os.environ, "QT_COMMAND_LINE_PARSER_NO_GUI_MESSAGE_BOXES": "1"},
+                timeout=PROBE_TIMEOUT,
+                check=False,
+            ).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    if status() != 0:
+        return None
+    return status("--osc-port", "9000") == 0
+
+
 def launch(
     settings: Settings, song: Path | None, playlist: Path | None, config: Path
 ) -> int:
+    """Start the desktop application. The OSC port comes from the preferences file."""
     command = [
         application(settings),
         "--config",
         str(config),
-        "--osc-port",
-        str(settings.port),
     ]
     if settings.roots["factory"].is_dir():
         command.extend(("--data", str(settings.roots["factory"])))

@@ -151,6 +151,11 @@ def _file_stamp(path: Path) -> tuple[int, int] | None:
 
 def _osc_hint(settings: Settings, saved: Fields) -> str:
     """Name the most likely reason that no OSC feedback arrived."""
+    if native.osc_support(settings.app) is False:
+        return (
+            "This Hydrogen build has no OSC support, so live control is unavailable. "
+            "The official macOS app is built without it."
+        )
     if not saved.get("preferences_found") or "preferences_error" in saved:
         return (
             f"No readable Hydrogen preferences at {settings.config}. Open Hydrogen "
@@ -210,6 +215,7 @@ def _environment(settings: Settings) -> Fields:
         "server_version": VERSION,
         "application_available": shutil.which(settings.app) is not None,
         "cli_available": shutil.which(settings.cli) is not None,
+        "osc_supported": native.osc_support(settings.app),
         "windows_desktop_controls": sys.platform == "win32",
         "roots": {key: str(path) for key, path in settings.roots.items()},
         "missing_roots": [
@@ -377,7 +383,7 @@ def create_server(settings: Settings) -> FastMCP:
         wait_seconds: Annotated[float, Field(ge=0, le=60)] = 15,
         enable_osc: bool = True,
     ) -> Fields:
-        """Open a new desktop Hydrogen process with an optional song or script-free playlist, then wait up to wait_seconds until it answers over OSC and its interface has loaded. Fails when a Hydrogen instance already answers on the OSC port. When the saved preferences have OSC support or OSC feedback off, enable_osc starts this instance from a copy of the preferences with both on. The copy lives in the projects folder, and the preferences file itself stays unchanged."""
+        """Open a new desktop Hydrogen process with an optional song or script-free playlist, then wait up to wait_seconds until it answers over OSC and its interface has loaded. Fails when a Hydrogen instance already answers on the OSC port. When the saved preferences have OSC off or use another port, enable_osc starts this instance from a copy of the preferences with OSC and feedback on. The copy lives in the projects folder, and the preferences file itself stays unchanged."""
         if song is not None and playlist is not None:
             raise ValueError("Choose one startup file.")
         song_path = input_file(settings, song, SONG) if song is not None else None
@@ -405,12 +411,15 @@ def create_server(settings: Settings) -> FastMCP:
                 "Control it with the live tools, or close it first with the QUIT action."
             )
         saved = _saved_config(settings)
+        supported = native.osc_support(settings.app) is not False
         answers = (
-            saved.get("saved_osc_enabled") == "true"
+            supported
+            and saved.get("saved_osc_enabled") == "true"
             and saved.get("saved_osc_feedback") == "true"
+            and saved.get("saved_osc_port") == str(settings.port)
         )
         preferences = settings.config
-        if enable_osc and not answers:
+        if supported and enable_osc and not answers:
             session = _session_preferences(settings)
             if session is not None:
                 preferences, answers = session, True
@@ -441,8 +450,10 @@ def create_server(settings: Settings) -> FastMCP:
             result["osc_hint"] = (
                 "Hydrogen has not answered yet. Call hydrogen_status in a few seconds."
                 if answers
-                else "OSC is off in Hydrogen's preferences. Launch with enable_osc, or "
-                "enable OSC support and OSC feedback under Preferences > OSC."
+                else _osc_hint(settings, saved)
+                if not supported or not enable_osc
+                else "No preferences file could be copied to enable OSC. Enable OSC "
+                "support and OSC feedback under Preferences > OSC."
             )
         return result
 

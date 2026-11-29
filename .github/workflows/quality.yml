@@ -140,50 +140,13 @@ jobs:
           file /Applications/Hydrogen.app/Contents/MacOS/hydrogen
       - name: Install locked dependencies
         run: uv sync --locked
-      - name: Check the detected installation
-        run: uv run --locked python -c "import subprocess, sys; from hydrogen_mcp.files import Settings; app = Settings.from_env().app; print(app); done = subprocess.run([app, '--version'], capture_output=True, text=True, timeout=120); print(done.returncode, done.stdout[-2000:], done.stderr[-2000:]); sys.exit(done.returncode)"
-      - name: Start Hydrogen the way the launch tool does and show its log
-        run: |
-          uv run --locked python - <<'PY'
-          import os
-          import pathlib
-          import subprocess
-          import time
-
-          data = pathlib.Path("/Applications/Hydrogen.app/Contents/Resources/data")
-          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
-          conf = temp / "h.conf"
-          conf.write_text(
-              (data / "hydrogen.default.conf")
-              .read_text()
-              .replace("<oscEnabled>false", "<oscEnabled>true")
-              .replace("<restoreLastSong>true", "<restoreLastSong>false")
-          )
-          (temp / "ud").mkdir(exist_ok=True)
-          noise = ("Filesystem::", "XMLNode::", "setDrumkit", "broadcastMessage")
-          for label, session in (("same session", False), ("new session", True)):
-              log = temp / f"h2-{session}.log"
-              process = subprocess.Popen(
-                  [
-                      "/Applications/Hydrogen.app/Contents/MacOS/hydrogen",
-                      "--config", str(conf), "--osc-port", "9123", "--data", str(data),
-                      "--user-data", str(temp / "ud"),
-                      "--song", str(data / "demo_songs/GM_kit_demo1.h2song"),
-                      "--verbose", "Debug", "--log-file", str(log),
-                  ],
-                  stdin=subprocess.DEVNULL,
-                  stdout=subprocess.DEVNULL,
-                  stderr=subprocess.DEVNULL,
-                  start_new_session=session,
-              )
-              time.sleep(40)
-              print("=====", label, "returncode", process.poll(), flush=True)
-              process.kill()
-              time.sleep(2)
-              lines = log.read_text(errors="replace").splitlines() if log.exists() else ["no log"]
-              print("\n".join(line[:230] for line in lines if not any(key in line for key in noise))[-9000:])
-          PY
+      - name: Show the detected installation
+        # The official macOS app has no h2cli, so the check exits with status 1.
+        run: uv run --locked hydrogen-mcp --check || test $? -eq 1
       - name: Run the native suite
         env:
           HYDROGEN_NATIVE_TESTS: "1"
         run: uv run --locked pytest -q -rs tests/test_native.py
+      - name: Show the Hydrogen log after a failure
+        if: failure()
+        run: tail -n 120 "$HOME/Library/Application Support/Hydrogen/hydrogen.log"
