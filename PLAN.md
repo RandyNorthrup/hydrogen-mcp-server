@@ -12,7 +12,7 @@ The canonical integration contracts are the [Hydrogen 1.2.7 release source](http
 
 | Capability | Verification |
 | --- | --- |
-| MCP transport | The FastMCP client discovers 31 tools over stdio and exercises compose, inspect, validation, pattern, playlist and MIDI workflows. A test compares the tool list, the OSC action count and the release version with the README and changelog. |
+| MCP transport | The FastMCP client discovers 31 tools over stdio and exercises compose, inspect, validation, pattern, playlist and MIDI workflows. A test compares the tool list, the OSC action count and the release version with the README and changelog. The protocol suite holds 21 tests and the native suite 8. |
 | Live operation | The Hydrogen 1.2.7 integration test launches the app through `hydrogen_launch`, observes real mixer feedback, changes tempo and master volume, saves a native file, and opens a standalone pattern. |
 | Audio and MIDI | The integration tests render every documented format and compare each file's length with a WAV render read by Python's `wave` module. The MIDI export test compares the whole file with bytes assembled by hand. |
 | Drumkits | The integration tests validate a factory kit, install a test archive, upgrade a kit into a new folder, create a kit from song instruments, and render a song that uses it. |
@@ -97,6 +97,9 @@ Each drill copied `src/` to a scratch folder, changed one line there, put the co
 | FILES-1 rename fallback | `rename` became `replace` | `DID NOT RAISE FileExistsError` |
 | FILES-2 archive collision | Exclusive create became overwrite | `DID NOT RAISE ValueError` |
 | OSC-1 hint | Port comparison disabled | Hint lacked `use OSC port 9000` |
+| KIT-3 samples in folders | Kit sample names copied unchanged | Song layer read `sub/high.wav`, expected the full path. Natively, the note on that sample rendered silence |
+| MIDI-4 tracks play together | Note events left in file order | A note that ends on another track kept length `-1`, expected `48` |
+| AUDIO-4 MP3 checksum | Checksum bytes not skipped | The file with a checksum reported `576` frames, expected `1224` |
 | KIT-1 namespaces (Hydrogen) | Copied kit elements kept their XML namespace | Hydrogen rendered 88264 frames, expected at least 176400 |
 | KIT-2 sample copy (Hydrogen) | Copied samples cut to 64 bytes | Kit sample differed from its source |
 | LAUNCH-1 readiness (Hydrogen) | Launch returned without waiting for the preferences save | `Hydrogen ignored the OSC QUIT action` |
@@ -107,7 +110,9 @@ Each drill copied `src/` to a scratch folder, changed one line there, put the co
 
 Grok CLI reviewed the tree read-only and reported 34 findings. Confirmed findings were fixed in this release: the shared MIDI note mapping, pitched notes and lengths on import, event order, strict parsing of system messages, skipped-note reporting, duplicate pattern names, markers, `./` sample names in kits, case handling in archives, Windows device names on other platforms, the copy fallback, capped audio header reads, the missing formats in `hydrogen_read_audio`, playlist script paths, the drumkit folder in song reads, preferences parse errors and `pip-audit` in CI.
 
-Findings that the Hydrogen source contradicts were not changed. Hydrogen's own exporter uses channel 10 and 12-tick notes, exports grid positions without swing, treats only `./` playback paths as song-relative, and counts virtual patterns in a column's length. A truncated song file cannot parse, so `hydrogen_save_as` cannot accept a partial write. Hydrogen 1.2.7 writes version `1.2.7`. Pattern size and octave limits match the Hydrogen editor. A UDP send to a closed port did not raise in eleven attempts on Windows. Desktop input reaching Hydrogen's dialogs, and Hydrogen resolving sample paths inside songs, are the designed behavior. Hydrogen 1.2.7 has no OSC query for tempo or transport state.
+A second read-only review covered the finished diff and reported 12 findings. All were confirmed and fixed before the release: kit samples behind `./` or in folders, a sample that could take the manifest's name, containment of the session preferences folder, an unreadable note key that stopped an export, time signatures for 64th-note lengths and columns that have none, time signatures no pattern can hold, note offs on another track, MP3 files with a checksum or without a length header, and wording in the README, changelog and tool descriptions.
+
+Findings of the first review that the Hydrogen source contradicts were not changed. Hydrogen's own exporter uses channel 10 and 12-tick notes, exports grid positions without swing, treats only `./` playback paths as song-relative, and counts virtual patterns in a column's length. A truncated song file cannot parse, so `hydrogen_save_as` cannot accept a partial write. Hydrogen 1.2.7 writes version `1.2.7`. Pattern size and octave limits match the Hydrogen editor. A UDP send to a closed port did not raise in eleven attempts on Windows. Desktop input reaching Hydrogen's dialogs, and Hydrogen resolving sample paths inside songs, are the designed behavior. Hydrogen 1.2.7 has no OSC query for tempo or transport state.
 
 ## Public repository
 

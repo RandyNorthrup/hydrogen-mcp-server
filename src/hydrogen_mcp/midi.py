@@ -623,7 +623,9 @@ def import_midi(
         "notes": sum(len(cell) for cell in bars.values()),
         "bpm": round(bpm, 3),
         "time_signatures": list(dict.fromkeys(signatures)),
-        "ignored_time_signatures": len(performance.meters) - len(meters),
+        "ignored_time_signatures": sum(
+            _bar_length(meter) is None for meter in performance.meters.values()
+        ),
         "tempo_markers": len(tempos) if changes else 0,
         "tags": len(tags),
         "unmapped_notes": {
