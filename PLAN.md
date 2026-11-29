@@ -29,7 +29,7 @@ Bandit XML import findings are scoped to the lines importing construction, seria
 
 ## Platform facts
 
-Plugin features and external MIDI and JACK hardware depend on the installed Hydrogen build and connected devices. MP3 and Opus rendering depend on the audio library of the Hydrogen build. Windows desktop input requires a visible local Hydrogen window. The official macOS app contains no `h2cli`, so rendering, stems and drumkit validation, creation and archives need a Hydrogen build that includes it. AppImage builds of Hydrogen reroute drumkit paths under `/tmp` to the system data folder, so projects on Linux belong outside `/tmp`.
+Plugin features and external MIDI and JACK hardware depend on the installed Hydrogen build and connected devices. MP3 and Opus rendering depend on the audio library of the Hydrogen build. Windows desktop input requires a visible local Hydrogen window. The official macOS app is built without OSC and without `h2cli`: its bundle holds no `liblo`, and it exits with status 1 for `--osc-port`. Live control, rendering, stems and drumkit validation, creation and archives need a Hydrogen build that includes them. The server reads OSC support from the exit status of `hydrogen --osc-port 9000 --version`. AppImage builds of Hydrogen reroute drumkit paths under `/tmp` to the system data folder, so projects on Linux belong outside `/tmp`.
 
 ## Coverage expansion and reference track
 
@@ -74,19 +74,19 @@ The request was a full audit: every function a user needs, everything working, a
 | KIT-2 | Hydrogen rewrote and validated the manifest of a kit made from two sample instruments, the kit folder held byte-identical samples, and a song using the kit rendered audible audio. A kit from two instruments of the GM demo carried their ten samples. |
 | MIDI-1 | The export test equals a 150-byte file assembled by hand, with 3/4 and 4/4 signatures, a marker, a pitched note on channel 3 and automated velocities 127, 122, 95 and 64. The import test reads meters, keys, note lengths, markers, running status and system messages from hand-written bytes. A Hydrogen render of a re-imported export has the same frame count as the original. |
 | AUDIO-1 | Renders of one song in WAV, Wave64, AIFF, AU, CAF, FLAC, Ogg Vorbis, MP3 and VOC all report the 10440 frames that Python's `wave` module reads from the WAV. Opus reports the 11464 frames of a 48 kHz WAV render. The five PCM containers report the same peak. |
-| LAUNCH-1 | Hydrogen's `main.cpp` saves the preferences as its last step before it marks the interface ready, so the launch watches that file. A QUIT sent the moment the launch returns ends the app in every run. With OSC off in the saved preferences, the launch answered through a preferences copy and left the original byte for byte. |
-| PORT-1 | CI runs the protocol tests on Windows, Ubuntu and macOS with Python 3.13 and 3.14. The Linux job extracts the official 1.2.7 AppImage and passes the native suite: launch, live OSC, save, render in every format, kits, MIDI and stems. |
+| LAUNCH-1 | Hydrogen's `main.cpp` saves the preferences as its last step before it marks the interface ready, so the launch watches that file. A QUIT sent the moment the launch returns ends the app in every run. With OSC off in the saved preferences, the launch answered through a preferences copy and left the original byte for byte. A second launch on a port that already answers is refused. The launch sets the OSC port through the preferences, because a build without OSC exits on the `--osc-port` option. |
+| PORT-1 | CI run 46311400339 passed all eight jobs: the protocol tests on Windows, Ubuntu and macOS with Python 3.13 and 3.14, and both native jobs. The Linux job extracts the official 1.2.7 AppImage and passes the native suite: launch, live OSC, save, render in every format, kits, MIDI and stems. The macOS job installs the official 1.2.7 app, which reports no OSC and no `h2cli`. There the launch test passes: the app starts through `hydrogen_launch`, its interface loads, and the result names the missing OSC support. The Windows native suite passes locally with 8 tests. |
 | FILES-1 | With hard links disabled, a write succeeds, a second write to the same name fails, and the first file keeps its bytes. An archive with `./kick.wav` sample names unpacks. Names that differ by case are refused only where the file system merges them. |
 | REL-1 | The built wheel starts in a clean environment in CI. Claude Code, Codex and Grok CLI wrote the expected configuration from the README commands, and Grok CLI started the wheel through `uvx` and completed the MCP handshake. |
 
 ### Red drills for 0.3.0
 
-Each drill copied `src/` to a scratch folder, changed one line there, put the copy first on `PYTHONPATH` and ran the named test. Each one passed on the real source, failed with the listed diagnostic on the changed copy, and passed again afterwards. The source digest was the same before and after.
+Each drill copied `src/` to a scratch folder, changed one line there, put the copy first on `PYTHONPATH` and ran the named test. Each one passed on the real source, failed with the listed diagnostic on the changed copy, and passed again afterwards. The source digest was the same before and after. Rows marked Hydrogen ran against the installed Hydrogen 1.2.7 on Windows.
 
 | Drill | Change | Failure seen |
 | --- | --- | --- |
 | READ-1 pan branch | `left >= right` became `left <= right` | `'-0.428571' != '-0.3'` |
-| KIT-1 namespaces | Copied kit elements kept their XML namespace | `'ns0'` found in the song. Natively, Hydrogen rendered 88264 frames instead of four seconds |
+| KIT-1 namespaces | Copied kit elements kept their XML namespace | `'ns0'` found in the song |
 | MIDI-1 note off | Velocity 0 counted as a note | `(4, 3, 6) == (4, 2, 5)` |
 | MIDI-2 event order | Events sorted by tick only | Byte 72 of the export was `0x99`, expected `0x89` |
 | MIDI-3 meter change | Meter lookup shifted by one tick | `['4/4', '3/4'] == ['3/4', '4/4']` |
@@ -97,6 +97,7 @@ Each drill copied `src/` to a scratch folder, changed one line there, put the co
 | FILES-1 rename fallback | `rename` became `replace` | `DID NOT RAISE FileExistsError` |
 | FILES-2 archive collision | Exclusive create became overwrite | `DID NOT RAISE ValueError` |
 | OSC-1 hint | Port comparison disabled | Hint lacked `use OSC port 9000` |
+| KIT-1 namespaces (Hydrogen) | Copied kit elements kept their XML namespace | Hydrogen rendered 88264 frames, expected at least 176400 |
 | KIT-2 sample copy (Hydrogen) | Copied samples cut to 64 bytes | Kit sample differed from its source |
 | LAUNCH-1 readiness (Hydrogen) | Launch returned without waiting for the preferences save | `Hydrogen ignored the OSC QUIT action` |
 | LAUNCH-2 session preferences (Hydrogen) | Preferences copy left OSC off | `osc_ready` was false |

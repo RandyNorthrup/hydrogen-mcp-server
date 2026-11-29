@@ -26,7 +26,7 @@ Provide a local Model Context Protocol server for the Hydrogen 1.2.7 drum machin
 | File access uses project, user-library and factory-library roots | Assumed | Project output is configurable. Factory files are available as templates. |
 | Public distribution | Confirmed | The source is on GitHub under the MIT License. Tagged releases carry a wheel that `uvx` installs. |
 | Server hosting, signing, telemetry and shared accounts | N/A | An MCP client launches the server locally and supplies the user interface. |
-| Windows, Linux and macOS | Confirmed | CI runs the native suite against the official Hydrogen 1.2.7 packages on Linux and macOS. The Windows suite runs on the owner's machine. The official macOS app has no `h2cli`, so tools that render or validate need a Hydrogen build that includes it. |
+| Windows, Linux and macOS | Confirmed | CI runs the native suite against the official Hydrogen 1.2.7 packages on Linux and macOS. The Windows suite runs on the owner's machine. The official macOS app is built without OSC and without `h2cli`, so live control and the tools that render or validate need a Hydrogen build that includes them. |
 | GUI-only automation | Implemented on Windows | The server targets Hydrogen windows by process ownership and exposes capture, pointer and keyboard input. |
 | OSC setup for launched instances | Confirmed | `hydrogen_launch` starts Hydrogen from a copy of the preferences with OSC enabled when the saved ones have it off. The copy lives in the projects root, so the server writes nothing outside its declared roots. |
 | MIDI export semantics | Confirmed | The exporter follows Hydrogen's own MIDI writer for pitch, channel, note length and timing, and adds time signatures, markers and virtual patterns. |

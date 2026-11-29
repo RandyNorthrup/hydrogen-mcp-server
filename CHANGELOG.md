@@ -9,7 +9,8 @@
 - `hydrogen_create_drumkit` builds a validated drumkit from the instruments of a song.
 - `hydrogen_read_audio` reports the length and format of every audio format Hydrogen renders, and the peak level of PCM files.
 - `add_notes` and `remove_patterns` song edits, the metronome volume, and stop-note and hi-hat group settings for instruments.
-- `hydrogen_launch` waits until Hydrogen answers, and can start it with OSC enabled from a copy of the preferences. `hydrogen_status` explains missing OSC feedback.
+- `hydrogen_launch` waits until Hydrogen answers and its interface is ready, can start it with OSC enabled from a copy of the preferences, and declines to start a second instance on an OSC port that already answers.
+- `hydrogen_status` explains missing OSC feedback and reports whether the Hydrogen build has OSC. The official macOS app is built without it.
 - `hydrogen-mcp --version` and `--check`, and the server version in `hydrogen_status`.
 - Wheels on GitHub releases for `uvx` installs, with setup commands for Claude Code, Codex, Gemini, Grok, VS Code, Claude Desktop, and Cursor.
 - Default paths for macOS, `HYDROGEN_INSTALL_DIR` for an extracted Linux AppImage, and native test runs on Linux and macOS in CI.

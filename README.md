@@ -10,7 +10,7 @@
 [![GitHub stars](https://img.shields.io/github/stars/RandyNorthrup/hydrogen-mcp-server?style=flat-square&label=Stars&color=B8860B)](https://github.com/RandyNorthrup/hydrogen-mcp-server/stargazers)
 [![Python 3.13–3.14](https://img.shields.io/badge/Python-3.13%E2%80%933.14-3670A0?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![FastMCP 4.2.6](https://img.shields.io/badge/FastMCP-4.2.6-126958?style=flat-square)](https://gofastmcp.com/)
-[![Hydrogen 1.2.7 verified on Windows](https://img.shields.io/badge/Hydrogen-1.2.7%20on%20Windows-34485A?style=flat-square)](#verification)
+[![Hydrogen 1.2.7](https://img.shields.io/badge/Hydrogen-1.2.7-34485A?style=flat-square)](#platform-support)
 [![MIT license](https://img.shields.io/badge/License-MIT-316A50?style=flat-square)](LICENSE)
 
 [Quick start](#quick-start) · [Add it to your agent](#add-it-to-your-agent) · [Tool overview](#tool-overview) · [First groove](#make-a-two-bar-groove) · [Configuration](#configuration)
@@ -98,7 +98,7 @@ Register the absolute path of `.venv/Scripts/hydrogen-mcp.exe` on Windows, or `.
 
 ### Connect to Hydrogen for live control
 
-Ask your agent to open Hydrogen, or call `hydrogen_launch`. It starts the app with OSC enabled, waits until Hydrogen answers and its interface has loaded, and reports `osc_ready` and `interface_ready`. When your saved preferences have OSC off, the launch uses a copy of them with OSC on. The copy lives in your projects folder, and your own preferences file stays unchanged.
+Ask your agent to open Hydrogen, or call `hydrogen_launch`. It starts the app with OSC enabled, waits until Hydrogen answers and its interface has loaded, and reports `osc_ready` and `interface_ready`. When your saved preferences have OSC off or use another port, the launch uses a copy of them with OSC on. The copy lives in your projects folder, and your own preferences file stays unchanged. The launch declines to start a second Hydrogen while one already answers on the OSC port.
 
 To control a Hydrogen that you start yourself:
 
@@ -106,7 +106,7 @@ To control a Hydrogen that you start yourself:
 2. Enable **OSC support** and **OSC feedback**. Use port `9000` or set `HYDROGEN_OSC_PORT` to match your app.
 3. Restart Hydrogen. It opens its OSC listener at startup.
 
-`hydrogen_status` shows a timestamp in `osc.last_feedback_received_at` once Hydrogen answers. Until then, `osc.hint` names the setting to change. Offline project editing and `h2cli` audio export work with the desktop app closed. Keep trusted source files in the configured project or library roots.
+`hydrogen_status` shows a timestamp in `osc.last_feedback_received_at` once Hydrogen answers. Until then, `osc.hint` names the setting to change, and `osc_supported` tells you whether this Hydrogen build has OSC at all. Offline project editing and `h2cli` audio export work with the desktop app closed. Keep trusted source files in the configured project or library roots.
 
 ## Tool overview
 
@@ -198,7 +198,7 @@ The MCP server sends OSC over loopback. Hydrogen controls its own listener, so c
 | --- | --- | --- |
 | Windows | Official installer | Everything, including desktop controls |
 | Linux | Official AppImage, or a distribution package of 1.2.7 | Everything except desktop controls |
-| macOS | Official app | Live control, song editing, MIDI, and audio checks. Rendering, stems, and drumkit validation, creation, and archives call `h2cli`, which the official macOS app leaves out. They work with a Hydrogen build that includes it |
+| macOS | Official app | Song editing, MIDI conversion, audio checks, and opening songs in the app. The official macOS app is built without OSC and without `h2cli`. Live control, rendering, stems, and drumkit validation, creation, and archives work with a Hydrogen build that includes them |
 
 The official AppImage holds `h2cli` and the factory data inside the image. Extract it once and point the server at the folder:
 
