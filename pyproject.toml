@@ -24,7 +24,7 @@ classifiers = [
   "Topic :: Multimedia :: Sound/Audio :: Sound Synthesis",
 ]
 dependencies = [
-  "defusedxml==0.7.1", "fastmcp==4.2.6", "pydantic==2.14.4",
+  "defusedxml==0.7.1", "fastmcp==4.2.7", "pydantic==2.14.4",
   "pillow==13.0.0; sys_platform == 'win32'", "pywin32==312; sys_platform == 'win32'",
 ]
 
