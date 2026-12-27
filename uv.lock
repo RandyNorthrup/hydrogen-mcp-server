@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13, <3.15"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -693,7 +693,7 @@ dev = [
     { name = "pytest", specifier = "==9.2.0" },
     { name = "ruff", specifier = "==0.17.6" },
     { name = "types-defusedxml", specifier = "==0.7.0.20260504" },
-    { name = "types-pywin32", marker = "sys_platform == 'win32'", specifier = "==312.0.0.20261122" },
+    { name = "types-pywin32", marker = "sys_platform == 'win32'", specifier = "==312.0.0.20261220" },
     { name = "vulture", specifier = "==2.16" },
 ]
 
@@ -1663,11 +1663,11 @@ wheels = [
 
 [[package]]
 name = "types-pywin32"
-version = "312.0.0.20261122"
+version = "312.0.0.20261220"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/02/93/b983d9873b99dec7350509d0943d082331dbf318b5a0699f0daed77fc564/types_pywin32-312.0.0.20261122.tar.gz", hash = "sha256:a44196d320cb8311278201fdb29200b4b418f411e28d859e8a4d0313c1b31b93", size = 358837, upload-time = "2026-11-22T09:00:11.567Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/94/5f/1e91d9afc335fc960d0b79d0875f170d2e96275f7c6531a2916dbac1063f/types_pywin32-312.0.0.20261220.tar.gz", hash = "sha256:7814ef8c6cdc34ceee1737b85573250ebb1e8e2a99d9b228cddb3e8398d9356d", size = 360767, upload-time = "2026-12-20T07:17:20.921Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/6d/d0b244fa499fbe1ce1c602732f96a1932b5cf574ce5e15759d795e29a510/types_pywin32-312.0.0.20261122-py3-none-any.whl", hash = "sha256:4f0b5170bf4f6dde34e3e8c5202c3778907a42fa84726402a29b43934077d5f5", size = 419959, upload-time = "2026-11-22T09:00:10.475Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/d0/d03ee7f49b3130743e41eb996b6840f3bf13ded16efa339e5b51fd24da60/types_pywin32-312.0.0.20261220-py3-none-any.whl", hash = "sha256:8c8ccac13b45bef470aa3e580bc55f79a0b9efed16225b55855a1c832bf30196", size = 422679, upload-time = "2026-12-20T07:17:19.557Z" },
 ]
 
 [[package]]
